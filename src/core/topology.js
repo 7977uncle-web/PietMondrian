@@ -1,0 +1,1538 @@
+// src/core/topology.js
+import { PANEL_MOUNTS, calculatePanelCut } from './panels.js';
+
+const EPS = 0.01;
+const MIN_PANEL_CLEAR = 12;
+const round2 = (n) => Math.round(n * 100) / 100;
+
+function distance(a, b) {
+  return Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+}
+
+function indexToLetters(index) {
+  let n = index;
+  let out = '';
+  do {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
+}
+
+function indexToRoman(num) {
+  const table = [
+    [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'],
+    [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I'],
+  ];
+  let n = num;
+  let out = '';
+  for (const [val, sym] of table) {
+    while (n >= val) {
+      out += sym;
+      n -= val;
+    }
+  }
+  return out;
+}
+
+function computeClearOpening(axis, b, profile) {
+  if (axis === 'x') {
+    return { u: round2((b.z1 - b.z0) - profile), v: round2((b.y1 - b.y0) - profile), axes: 'D x H' };
+  }
+  if (axis === 'y') {
+    return { u: round2((b.x1 - b.x0) - profile), v: round2((b.z1 - b.z0) - profile), axes: 'W x D' };
+  }
+  return { u: round2((b.x1 - b.x0) - profile), v: round2((b.y1 - b.y0) - profile), axes: 'W x H' };
+}
+
+function getNode(topology, id) {
+  return topology.nodes.find((n) => n.id === id);
+}
+
+function findOrCreateNode(topology, { x, y, z }, joint = 'T-joint') {
+  const existing = topology.nodes.find(
+    (n) => Math.hypot(n.x - x, n.y - y, n.z - z) < EPS
+  );
+  if (existing) return existing;
+
+  const node = {
+    id: `n${topology._nextId.node++}`,
+    x: round2(x),
+    y: round2(y),
+    z: round2(z),
+    joint,
+  };
+  topology.nodes.push(node);
+  return node;
+}
+
+function mergeIntervals(intervals) {
+  if (intervals.length === 0) return [];
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  const out = [sorted[0].slice()];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = out[out.length - 1];
+    const curr = sorted[i];
+    if (curr[0] <= prev[1] + EPS) {
+      prev[1] = Math.max(prev[1], curr[1]);
+    } else {
+      out.push(curr.slice());
+    }
+  }
+  return out;
+}
+
+function subtractIntervals(intervals, cuts) {
+  let rem = intervals.map((iv) => iv.slice());
+  for (const [cLo, cHi] of cuts) {
+    const next = [];
+    for (const [s, e] of rem) {
+      if (cHi <= s + EPS || cLo >= e - EPS) {
+        next.push([s, e]);
+      } else {
+        if (cLo > s + EPS) next.push([s, round2(cLo)]);
+        if (cHi < e - EPS) next.push([round2(cHi), e]);
+      }
+    }
+    rem = next;
+  }
+  return rem.filter(([s, e]) => e - s > EPS);
+}
+
+function splitIntervalAt(start, end, cuts) {
+  const valid = [...new Set(cuts.map(round2))]
+    .filter((c) => c > start + EPS && c < end - EPS)
+    .sort((a, b) => a - b);
+
+  const result = [];
+  let cursor = start;
+  for (const c of valid) {
+    result.push([cursor, c]);
+    cursor = c;
+  }
+  result.push([cursor, end]);
+  return result;
+}
+
+function detectRailCollisions(topology) {
+  const warnings = [];
+  const p = topology.profile;
+
+  for (let i = 0; i < topology.edges.length; i++) {
+    for (let j = i + 1; j < topology.edges.length; j++) {
+      const e1 = topology.edges[i];
+      const e2 = topology.edges[j];
+      if (e1.axis !== e2.axis) continue;
+
+      const ax = e1.axis;
+      const [u, v] = ['x', 'y', 'z'].filter((k) => k !== ax);
+      const a1 = getNode(topology, e1.from);
+      const b1 = getNode(topology, e1.to);
+      const a2 = getNode(topology, e2.from);
+      const b2 = getNode(topology, e2.to);
+
+      const min1 = Math.min(a1[ax], b1[ax]);
+      const max1 = Math.max(a1[ax], b1[ax]);
+      const min2 = Math.min(a2[ax], b2[ax]);
+      const max2 = Math.max(a2[ax], b2[ax]);
+      if (Math.min(max1, max2) - Math.max(min1, min2) <= p + EPS) continue;
+
+      const du = Math.abs(a1[u] - a2[u]);
+      const dv = Math.abs(a1[v] - a2[v]);
+      if (du < p - EPS && dv < p - EPS) {
+        const gap = round2(Math.hypot(du, dv));
+        warnings.push(
+          `Rail collision: ${e1.id} & ${e2.id} are only ${gap} mm apart (need >= ${p} mm, or align them to share 1 rail).`
+        );
+      }
+    }
+  }
+  return warnings;
+}
+
+function shiftRailList(list, dx, dy, dz) {
+  if (!list?.length) return;
+  const shift = { x: dx, y: dy, z: dz };
+  for (const r of list) {
+    const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== r.axis);
+    r.u = round2(r.u + shift[uAx]);
+    r.v = round2(r.v + shift[vAx]);
+    r.lo = round2(r.lo + shift[r.axis]);
+    r.hi = round2(r.hi + shift[r.axis]);
+  }
+}
+
+function shiftJointConnections(topology, dx, dy, dz) {
+  if (!topology.jointConnections) return;
+  const next = {};
+  for (const [key, val] of Object.entries(topology.jointConnections)) {
+    const parts = key.split('|');
+    if (parts.length === 3 && parts.every((s) => Number.isFinite(Number(s)))) {
+      const nk = `${round2(Number(parts[0]) + dx)}|${round2(Number(parts[1]) + dy)}|${round2(Number(parts[2]) + dz)}`;
+      next[nk] = val;
+    } else {
+      next[key] = val;
+    }
+  }
+  topology.jointConnections = next;
+}
+
+function trimAndSyncBounds(topology) {
+  if (topology.cells.length === 0 && !(topology.customRails?.length)) return;
+  const p = topology.profile;
+  const hp = p / 2;
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+
+  for (const c of topology.cells) {
+    minX = Math.min(minX, c.bounds.x0);
+    maxX = Math.max(maxX, c.bounds.x1);
+    minY = Math.min(minY, c.bounds.y0);
+    maxY = Math.max(maxY, c.bounds.y1);
+    minZ = Math.min(minZ, c.bounds.z0);
+    maxZ = Math.max(maxZ, c.bounds.z1);
+  }
+
+  for (const r of topology.customRails || []) {
+    const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== r.axis);
+    const pts = [
+      { [r.axis]: r.lo, [uAx]: r.u, [vAx]: r.v },
+      { [r.axis]: r.hi, [uAx]: r.u, [vAx]: r.v },
+    ];
+    for (const pt of pts) {
+      minX = Math.min(minX, pt.x);
+      maxX = Math.max(maxX, pt.x);
+      minY = Math.min(minY, pt.y);
+      maxY = Math.max(maxY, pt.y);
+      minZ = Math.min(minZ, pt.z);
+      maxZ = Math.max(maxZ, pt.z);
+    }
+  }
+
+  const dx = round2(hp - minX);
+  const dy = round2(hp - minY);
+  const dz = round2(hp - minZ);
+
+  if (Math.abs(dx) > EPS || Math.abs(dy) > EPS || Math.abs(dz) > EPS) {
+    for (const c of topology.cells) {
+      c.bounds.x0 = round2(c.bounds.x0 + dx);
+      c.bounds.x1 = round2(c.bounds.x1 + dx);
+      c.bounds.y0 = round2(c.bounds.y0 + dy);
+      c.bounds.y1 = round2(c.bounds.y1 + dy);
+      c.bounds.z0 = round2(c.bounds.z0 + dz);
+      c.bounds.z1 = round2(c.bounds.z1 + dz);
+    }
+    for (const panel of topology.panels) {
+      panel.bounds.x0 = round2(panel.bounds.x0 + dx);
+      panel.bounds.x1 = round2(panel.bounds.x1 + dx);
+      panel.bounds.y0 = round2(panel.bounds.y0 + dy);
+      panel.bounds.y1 = round2(panel.bounds.y1 + dy);
+      panel.bounds.z0 = round2(panel.bounds.z0 + dz);
+      panel.bounds.z1 = round2(panel.bounds.z1 + dz);
+      panel.coord = panel.bounds[`${panel.axis}0`];
+    }
+    shiftRailList(topology.customRails, dx, dy, dz);
+    shiftRailList(topology.deletedRails, dx, dy, dz);
+    shiftJointConnections(topology, dx, dy, dz);
+
+    maxX = round2(maxX + dx);
+    maxY = round2(maxY + dy);
+    maxZ = round2(maxZ + dz);
+  }
+
+  topology.bounds = {
+    width: round2(maxX + hp),
+    height: round2(maxY + hp),
+    depth: round2(maxZ + hp),
+  };
+}
+
+function rebuildEdgesFromCells(topology) {
+  const { width, depth, height } = topology.bounds;
+  const p = topology.profile;
+  const hp = p / 2;
+  const bx0 = hp, bx1 = width - hp;
+  const by0 = hp, by1 = height - hp;
+  const bz0 = hp, bz1 = depth - hp;
+
+  topology.nodes = [];
+  topology.edges = [];
+  topology._nextId.node = 0;
+  topology._nextId.edge = 0;
+
+  const lines = { x: new Map(), y: new Map(), z: new Map() };
+  const pushSeg = (axis, c1, c2, start, end) => {
+    const key = `${round2(c1)}|${round2(c2)}`;
+    if (!lines[axis].has(key)) lines[axis].set(key, { c1: round2(c1), c2: round2(c2), segs: [] });
+    lines[axis].get(key).segs.push([round2(Math.min(start, end)), round2(Math.max(start, end))]);
+  };
+
+  for (const cell of topology.cells) {
+    const b = cell.bounds;
+    for (const y of [b.y0, b.y1]) {
+      for (const z of [b.z0, b.z1]) pushSeg('x', y, z, b.x0, b.x1);
+    }
+    for (const x of [b.x0, b.x1]) {
+      for (const z of [b.z0, b.z1]) pushSeg('y', x, z, b.y0, b.y1);
+    }
+    for (const x of [b.x0, b.x1]) {
+      for (const y of [b.y0, b.y1]) pushSeg('z', x, y, b.z0, b.z1);
+    }
+  }
+
+  // Include user-added ad-lib aluminum rails
+  for (const cr of topology.customRails || []) {
+    pushSeg(cr.axis, cr.u, cr.v, cr.lo, cr.hi);
+  }
+
+  const deleted = topology.deletedRails || [];
+  const deletedCutsForLine = (axis, c1, c2) =>
+    deleted
+      .filter((dr) => dr.axis === axis && Math.abs(dr.u - c1) < EPS && Math.abs(dr.v - c2) < EPS)
+      .map((dr) => [dr.lo, dr.hi]);
+
+  // Structural priority: Y (full-height posts / table legs) > X (crossbars) > Z (depth rails)
+  // Apply deleted rails BEFORE splitting and trimming so table legs & remaining rails keep solid nodes.
+  const yBars = [];
+  for (const { c1: x, c2: z, segs } of lines.y.values()) {
+    const merged = subtractIntervals(mergeIntervals(segs), deletedCutsForLine('y', x, z));
+    for (const [start, end] of merged) yBars.push({ x, z, start, end });
+  }
+
+  const xBars = [];
+  for (const { c1: y, c2: z, segs } of lines.x.values()) {
+    const merged = subtractIntervals(mergeIntervals(segs), deletedCutsForLine('x', y, z));
+    for (const [start, end] of merged) {
+      const atFloorOrTop = Math.abs(y - by0) < EPS || Math.abs(y - by1) < EPS;
+      const cuts = yBars
+        .filter((yb) => {
+          if (Math.abs(yb.z - z) >= EPS) return false;
+          if (yb.start < y - EPS && yb.end > y + EPS) return true;
+          // Floor/top legs run solid all the way through horizontal rails
+          if (atFloorOrTop && yb.start <= y + EPS && yb.end >= y - EPS) return true;
+          return false;
+        })
+        .map((yb) => yb.x);
+      for (const [s, e] of splitIntervalAt(start, end, cuts)) xBars.push({ y, z, start: s, end: e });
+    }
+  }
+
+  const zBars = [];
+  for (const { c1: x, c2: y, segs } of lines.z.values()) {
+    const merged = subtractIntervals(mergeIntervals(segs), deletedCutsForLine('z', x, y));
+    for (const [start, end] of merged) {
+      const atFloorOrTop = Math.abs(y - by0) < EPS || Math.abs(y - by1) < EPS;
+      const yCuts = yBars
+        .filter((yb) => {
+          if (Math.abs(yb.x - x) >= EPS) return false;
+          if (yb.start < y - EPS && yb.end > y + EPS) return true;
+          if (atFloorOrTop && yb.start <= y + EPS && yb.end >= y - EPS) return true;
+          return false;
+        })
+        .map((yb) => yb.z);
+      const xCuts = xBars
+        .filter((xb) => Math.abs(xb.y - y) < EPS && xb.start < x - EPS && xb.end > x + EPS)
+        .map((xb) => xb.z);
+      for (const [s, e] of splitIntervalAt(start, end, [...yCuts, ...xCuts])) {
+        zBars.push({ x, y, start: s, end: e });
+      }
+    }
+  }
+
+  const countCellsTouchingPoint = (pt) =>
+    topology.cells.filter((c) => {
+      const b = c.bounds;
+      return (
+        pt.x >= b.x0 - EPS && pt.x <= b.x1 + EPS &&
+        pt.y >= b.y0 - EPS && pt.y <= b.y1 + EPS &&
+        pt.z >= b.z0 - EPS && pt.z <= b.z1 + EPS
+      );
+    }).length;
+
+  const isOuterCoord = (val, lo, hi) => Math.abs(val - lo) < EPS || Math.abs(val - hi) < EPS;
+
+  const hasPerpThroughY = (x, y, z) =>
+    xBars.some((xb) => Math.abs(xb.y - y) < EPS && Math.abs(xb.z - z) < EPS && xb.start < x - EPS && xb.end > x + EPS) ||
+    zBars.some((zb) => Math.abs(zb.x - x) < EPS && Math.abs(zb.y - y) < EPS && zb.start < z - EPS && zb.end > z + EPS);
+
+  const hasSupportAtXEnd = (x, y, z) =>
+    yBars.some((yb) => Math.abs(yb.x - x) < EPS && Math.abs(yb.z - z) < EPS && yb.start <= y + EPS && yb.end >= y - EPS) ||
+    zBars.some((zb) => Math.abs(zb.x - x) < EPS && Math.abs(zb.y - y) < EPS && zb.start < z - EPS && zb.end > z + EPS);
+
+  const hasSupportAtZEnd = (x, y, z) =>
+    yBars.some((yb) => Math.abs(yb.x - x) < EPS && Math.abs(yb.z - z) < EPS && yb.start <= y + EPS && yb.end >= y - EPS) ||
+    xBars.some((xb) => Math.abs(xb.y - y) < EPS && Math.abs(xb.z - z) < EPS && xb.start <= x + EPS && xb.end >= x - EPS);
+
+  for (const b of yBars) {
+    const ptA = { x: b.x, y: b.start, z: b.z };
+    const ptB = { x: b.x, y: b.end, z: b.z };
+    const startButts = hasPerpThroughY(b.x, b.start, b.z);
+    const endButts = hasPerpThroughY(b.x, b.end, b.z);
+
+    const physStart = startButts ? b.start + hp : b.start - hp;
+    const physEnd = endButts ? b.end - hp : b.end + hp;
+    const cutLength = round2(physEnd - physStart);
+    if (cutLength < 2) continue;
+
+    const nodeA = findOrCreateNode(topology, ptA, startButts ? 'T-joint' : 'corner');
+    const nodeB = findOrCreateNode(topology, ptB, endButts ? 'T-joint' : 'corner');
+    const mid = { x: b.x, y: (b.start + b.end) / 2, z: b.z };
+    const isOuter = isOuterCoord(b.x, bx0, bx1) && isOuterCoord(b.z, bz0, bz1);
+    const role = isOuter || !startButts || !endButts ? 'post' : 'partition';
+
+    topology.edges.push({
+      id: `e${topology._nextId.edge++}`,
+      from: nodeA.id,
+      to: nodeB.id,
+      axis: 'y',
+      profile: p,
+      role,
+      shared: countCellsTouchingPoint(mid) >= 3,
+      centerlineLength: round2(distance(nodeA, nodeB)),
+      cutLength,
+      center: { x: round2(b.x), y: round2((physStart + physEnd) / 2), z: round2(b.z) },
+    });
+  }
+
+  for (const b of xBars) {
+    const ptA = { x: b.start, y: b.y, z: b.z };
+    const ptB = { x: b.end, y: b.y, z: b.z };
+    const startButts = hasSupportAtXEnd(b.start, b.y, b.z);
+    const endButts = hasSupportAtXEnd(b.end, b.y, b.z);
+
+    const physStart = startButts ? b.start + hp : b.start - hp;
+    const physEnd = endButts ? b.end - hp : b.end + hp;
+    const cutLength = round2(physEnd - physStart);
+    if (cutLength < 2) continue;
+
+    const nodeA = findOrCreateNode(topology, ptA, 'T-joint');
+    const nodeB = findOrCreateNode(topology, ptB, 'T-joint');
+    const centerlineLength = round2(distance(nodeA, nodeB));
+    const mid = { x: (b.start + b.end) / 2, y: b.y, z: b.z };
+    const isOuter = isOuterCoord(b.y, by0, by1) && isOuterCoord(b.z, bz0, bz1);
+
+    topology.edges.push({
+      id: `e${topology._nextId.edge++}`,
+      from: nodeA.id,
+      to: nodeB.id,
+      axis: 'x',
+      profile: p,
+      role: isOuter ? 'frame' : 'partition',
+      shared: countCellsTouchingPoint(mid) >= 3,
+      centerlineLength,
+      cutLength,
+      center: { x: round2((physStart + physEnd) / 2), y: round2(b.y), z: round2(b.z) },
+    });
+  }
+
+  for (const b of zBars) {
+    const ptA = { x: b.x, y: b.y, z: b.start };
+    const ptB = { x: b.x, y: b.y, z: b.end };
+    const startButts = hasSupportAtZEnd(b.x, b.y, b.start);
+    const endButts = hasSupportAtZEnd(b.x, b.y, b.end);
+
+    const physStart = startButts ? b.start + hp : b.start - hp;
+    const physEnd = endButts ? b.end - hp : b.end + hp;
+    const cutLength = round2(physEnd - physStart);
+    if (cutLength < 2) continue;
+
+    const nodeA = findOrCreateNode(topology, ptA, 'T-joint');
+    const nodeB = findOrCreateNode(topology, ptB, 'T-joint');
+    const centerlineLength = round2(distance(nodeA, nodeB));
+    const mid = { x: b.x, y: b.y, z: (b.start + b.end) / 2 };
+    const isOuter = isOuterCoord(b.x, bx0, bx1) && isOuterCoord(b.y, by0, by1);
+
+    topology.edges.push({
+      id: `e${topology._nextId.edge++}`,
+      from: nodeA.id,
+      to: nodeB.id,
+      axis: 'z',
+      profile: p,
+      role: isOuter ? 'frame' : 'partition',
+      shared: countCellsTouchingPoint(mid) >= 3,
+      centerlineLength,
+      cutLength,
+      center: { x: round2(b.x), y: round2(b.y), z: round2((physStart + physEnd) / 2) },
+    });
+  }
+
+  topology.warnings = detectRailCollisions(topology);
+}
+
+function splitPanelsByEdge(topology, edge) {
+  const a = getNode(topology, edge.from);
+  const b = getNode(topology, edge.to);
+  const runAxis = edge.axis;
+  const edgeMin = Math.min(a[runAxis], b[runAxis]);
+  const edgeMax = Math.max(a[runAxis], b[runAxis]);
+
+  const suffixes = { x: ['L', 'R'], y: ['B', 'T'], z: ['Bk', 'Fr'] };
+  const nextPanels = [];
+  let didSplit = false;
+
+  for (const panel of topology.panels) {
+    if (panel.axis === runAxis || Math.abs(a[panel.axis] - panel.coord) > EPS) {
+      nextPanels.push(panel);
+      continue;
+    }
+
+    const cutAxis = ['x', 'y', 'z'].find((ax) => ax !== panel.axis && ax !== runAxis);
+    const panelRunMin = panel.bounds[`${runAxis}0`];
+    const panelRunMax = panel.bounds[`${runAxis}1`];
+    const panelCutMin = panel.bounds[`${cutAxis}0`];
+    const panelCutMax = panel.bounds[`${cutAxis}1`];
+    const cutCoord = round2(a[cutAxis]);
+
+    const coversAcross = edgeMin <= panelRunMin + EPS && edgeMax >= panelRunMax - EPS;
+    const slicesInterior = cutCoord > panelCutMin + EPS && cutCoord < panelCutMax - EPS;
+
+    if (!coversAcross || !slicesInterior) {
+      nextPanels.push(panel);
+      continue;
+    }
+
+    didSplit = true;
+    const [sufA, sufB] = suffixes[cutAxis];
+    const boundsA = { ...panel.bounds, [`${cutAxis}1`]: cutCoord };
+    const boundsB = { ...panel.bounds, [`${cutAxis}0`]: cutCoord };
+    const clearA = computeClearOpening(panel.axis, boundsA, topology.profile);
+    const clearB = computeClearOpening(panel.axis, boundsB, topology.profile);
+
+    if (clearA.u >= MIN_PANEL_CLEAR && clearA.v >= MIN_PANEL_CLEAR) {
+      nextPanels.push({ ...panel, id: `${panel.id}_${sufA}`, bounds: boundsA, clearOpening: clearA });
+    }
+    if (clearB.u >= MIN_PANEL_CLEAR && clearB.v >= MIN_PANEL_CLEAR) {
+      nextPanels.push({ ...panel, id: `${panel.id}_${sufB}`, bounds: boundsB, clearOpening: clearB });
+    }
+  }
+
+  topology.panels = nextPanels;
+  return didSplit;
+}
+
+function isSegmentCoveredByRails(topology, runAxis, ax1, val1, ax2, val2, segStart, segEnd) {
+  const intervals = [];
+  for (const edge of topology.edges) {
+    if (edge.axis !== runAxis) continue;
+    const ea = getNode(topology, edge.from);
+    const eb = getNode(topology, edge.to);
+    if (Math.abs(ea[ax1] - val1) > EPS || Math.abs(ea[ax2] - val2) > EPS) continue;
+    intervals.push([Math.min(ea[runAxis], eb[runAxis]), Math.max(ea[runAxis], eb[runAxis])]);
+  }
+  return mergeIntervals(intervals).some(([lo, hi]) => lo <= segStart + EPS && hi >= segEnd - EPS);
+}
+
+function isPanelFramed(topology, panel) {
+  const ax = panel.axis;
+  const [u, v] = ['x', 'y', 'z'].filter((k) => k !== ax);
+  const b = panel.bounds;
+  const u0 = b[`${u}0`], u1 = b[`${u}1`];
+  const v0 = b[`${v}0`], v1 = b[`${v}1`];
+  return (
+    isSegmentCoveredByRails(topology, u, ax, panel.coord, v, v0, u0, u1) &&
+    isSegmentCoveredByRails(topology, u, ax, panel.coord, v, v1, u0, u1) &&
+    isSegmentCoveredByRails(topology, v, ax, panel.coord, u, u0, v0, v1) &&
+    isSegmentCoveredByRails(topology, v, ax, panel.coord, u, u1, v0, v1)
+  );
+}
+
+function getPanelCellSides(topology, panel) {
+  const ax = panel.axis;
+  const [u, v] = ['x', 'y', 'z'].filter((k) => k !== ax);
+  const p = panel.bounds;
+  let hasMinus = false;
+  let hasPlus = false;
+
+  for (const cell of topology.cells) {
+    const c = cell.bounds;
+    const overlapU = Math.min(p[`${u}1`], c[`${u}1`]) - Math.max(p[`${u}0`], c[`${u}0`]);
+    const overlapV = Math.min(p[`${v}1`], c[`${v}1`]) - Math.max(p[`${v}0`], c[`${v}0`]);
+    if (overlapU <= EPS || overlapV <= EPS) continue;
+
+    if (Math.abs(c[`${ax}1`] - panel.coord) < EPS) hasMinus = true;
+    if (Math.abs(c[`${ax}0`] - panel.coord) < EPS) hasPlus = true;
+  }
+  return { hasMinus, hasPlus, count: (hasMinus ? 1 : 0) + (hasPlus ? 1 : 0) };
+}
+
+function pruneFloatingPanels(topology) {
+  topology.panels = topology.panels.filter((panel) => {
+    if (panel.clearOpening.u < MIN_PANEL_CLEAR || panel.clearOpening.v < MIN_PANEL_CLEAR) {
+      return false;
+    }
+    const sides = getPanelCellSides(topology, panel);
+    if (sides.count === 0) return false;
+    if (!isPanelFramed(topology, panel)) return false;
+
+    if (panel.axis !== 'y' && sides.count < 2 && !panel.keepExposed) {
+      panel.enabled = false;
+    }
+    return true;
+  });
+}
+
+function healUnseparatedPanels(topology) {
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let i = 0; i < topology.panels.length; i++) {
+      for (let j = i + 1; j < topology.panels.length; j++) {
+        const a = topology.panels[i];
+        const b = topology.panels[j];
+        if (a.axis !== b.axis || Math.abs(a.coord - b.coord) > EPS) continue;
+        if (a.mount !== b.mount || a.enabled !== b.enabled) continue;
+
+        const [u, v] = ['x', 'y', 'z'].filter((ax) => ax !== a.axis);
+        for (const [sep, span] of [[u, v], [v, u]]) {
+          const sameSpan =
+            Math.abs(a.bounds[`${span}0`] - b.bounds[`${span}0`]) < EPS &&
+            Math.abs(a.bounds[`${span}1`] - b.bounds[`${span}1`]) < EPS;
+          if (!sameSpan) continue;
+
+          let seam = null;
+          let lo, hi;
+          if (Math.abs(a.bounds[`${sep}1`] - b.bounds[`${sep}0`]) < EPS) {
+            seam = a.bounds[`${sep}1`];
+            lo = a.bounds[`${sep}0`];
+            hi = b.bounds[`${sep}1`];
+          } else if (Math.abs(b.bounds[`${sep}1`] - a.bounds[`${sep}0`]) < EPS) {
+            seam = b.bounds[`${sep}1`];
+            lo = b.bounds[`${sep}0`];
+            hi = a.bounds[`${sep}1`];
+          }
+          if (seam === null) continue;
+
+          const hasRail = isSegmentCoveredByRails(
+            topology,
+            span,
+            a.axis,
+            a.coord,
+            sep,
+            seam,
+            a.bounds[`${span}0`],
+            a.bounds[`${span}1`]
+          );
+
+          if (!hasRail) {
+            const newBounds = { ...a.bounds, [`${sep}0`]: lo, [`${sep}1`]: hi };
+            const baseA = a.id.replace(/_(L|R|B|T|Bk|Fr)$/, '');
+            const baseB = b.id.replace(/_(L|R|B|T|Bk|Fr)$/, '');
+            const newId = baseA === baseB ? baseA : a.id;
+
+            topology.panels.splice(j, 1);
+            topology.panels[i] = {
+              ...a,
+              id: newId,
+              bounds: newBounds,
+              clearOpening: computeClearOpening(a.axis, newBounds, topology.profile),
+            };
+            merged = true;
+            break outer;
+          }
+        }
+      }
+    }
+  }
+}
+
+function assignLabels(topology) {
+  topology.cells.sort(
+    (a, b) =>
+      a.bounds.x0 - b.bounds.x0 ||
+      a.bounds.y0 - b.bounds.y0 ||
+      a.bounds.z0 - b.bounds.z0
+  );
+  topology.cells.forEach((cell, idx) => {
+    cell.label = indexToLetters(idx);
+  });
+
+  const axisRank = { x: 0, y: 1, z: 2 };
+  topology.panels.sort(
+    (a, b) =>
+      axisRank[a.axis] - axisRank[b.axis] ||
+      a.coord - b.coord ||
+      a.bounds.x0 - b.bounds.x0 ||
+      a.bounds.y0 - b.bounds.y0 ||
+      a.bounds.z0 - b.bounds.z0
+  );
+  topology.panels.forEach((panel, idx) => {
+    panel.label = indexToRoman(idx + 1);
+  });
+}
+
+function syncEdgesAndPanels(topology) {
+  trimAndSyncBounds(topology);
+  rebuildEdgesFromCells(topology);
+
+  let changed = true;
+  let guard = 0;
+  while (changed && guard < 12) {
+    changed = false;
+    guard += 1;
+    for (const edge of topology.edges) {
+      if (splitPanelsByEdge(topology, edge)) changed = true;
+    }
+  }
+
+  healUnseparatedPanels(topology);
+  pruneFloatingPanels(topology);
+  assignLabels(topology);
+}
+
+export function cloneTopology(topology) {
+  return JSON.parse(JSON.stringify(topology));
+}
+
+export function snapSplitRatio(cell, axis, rawRatio, profile, snapMm = 0) {
+  const b = cell.bounds;
+  const minK = `${axis}0`;
+  const maxK = `${axis}1`;
+  const span = b[maxK] - b[minK];
+  if (span <= 0) return 0.5;
+
+  let coord = b[minK] + span * rawRatio;
+
+  if (snapMm > 0) {
+    const rawClearA = coord - b[minK] - profile;
+    const snappedClearA = Math.round(rawClearA / snapMm) * snapMm;
+    coord = b[minK] + profile + snappedClearA;
+  }
+
+  const minCoord = b[minK] + profile * 0.75;
+  const maxCoord = b[maxK] - profile * 0.75;
+  coord = Math.max(minCoord, Math.min(maxCoord, coord));
+
+  return (coord - b[minK]) / span;
+}
+
+export function createBoxTopology({ width = 600, depth = 400, height = 800, profile = 20 } = {}) {
+  const minDim = profile * 3;
+  if (width < minDim || depth < minDim || height < minDim) {
+    throw new Error(`Box dimensions must be at least ${minDim} mm for a ${profile} mm profile.`);
+  }
+
+  const hp = profile / 2;
+  const topology = {
+    bounds: { width, depth, height },
+    profile,
+    nodes: [],
+    edges: [],
+    cells: [
+      {
+        id: 'c0',
+        label: 'A',
+        parent: null,
+        bounds: { x0: hp, x1: width - hp, y0: hp, y1: height - hp, z0: hp, z1: depth - hp },
+      },
+    ],
+    panels: [],
+    customRails: [],
+    deletedRails: [],
+    jointConnections: {},
+    warnings: [],
+    _nextId: { node: 0, edge: 0, partition: 0, merge: 0, deletedRail: 0, customRail: 0 },
+  };
+
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+export function resizeCabinet(topology, { width, depth, height, profile }) {
+  const newP = profile ?? topology.profile;
+  const newW = width ?? topology.bounds.width;
+  const newD = depth ?? topology.bounds.depth;
+  const newH = height ?? topology.bounds.height;
+
+  const minDim = newP * 2;
+  if (newW < minDim || newD < minDim || newH < minDim) {
+    throw new Error(`Cabinet dimensions must be at least ${minDim} mm.`);
+  }
+
+  const oldP = topology.profile;
+  const oldHp = oldP / 2;
+  const newHp = newP / 2;
+
+  const oldSpanX = topology.bounds.width - oldP;
+  const oldSpanY = topology.bounds.height - oldP;
+  const oldSpanZ = topology.bounds.depth - oldP;
+
+  const newSpanX = newW - newP;
+  const newSpanY = newH - newP;
+  const newSpanZ = newD - newP;
+
+  const mapX = (v) => round2(newHp + ((v - oldHp) / oldSpanX) * newSpanX);
+  const mapY = (v) => round2(newHp + ((v - oldHp) / oldSpanY) * newSpanY);
+  const mapZ = (v) => round2(newHp + ((v - oldHp) / oldSpanZ) * newSpanZ);
+  const mappers = { x: mapX, y: mapY, z: mapZ };
+
+  const minClear = newP;
+
+  for (const cell of topology.cells) {
+    const nx0 = mapX(cell.bounds.x0), nx1 = mapX(cell.bounds.x1);
+    const ny0 = mapY(cell.bounds.y0), ny1 = mapY(cell.bounds.y1);
+    const nz0 = mapZ(cell.bounds.z0), nz1 = mapZ(cell.bounds.z1);
+    const cw = round2(nx1 - nx0 - newP);
+    const ch = round2(ny1 - ny0 - newP);
+    const cd = round2(nz1 - nz0 - newP);
+    if (cw < minClear || ch < minClear || cd < minClear) {
+      throw new Error(
+        `Cannot shrink further: Cell ${cell.label} would have only ${Math.min(cw, ch, cd)} mm clear (min ${minClear} mm).`
+      );
+    }
+  }
+
+  for (const cell of topology.cells) {
+    cell.bounds = {
+      x0: mapX(cell.bounds.x0),
+      x1: mapX(cell.bounds.x1),
+      y0: mapY(cell.bounds.y0),
+      y1: mapY(cell.bounds.y1),
+      z0: mapZ(cell.bounds.z0),
+      z1: mapZ(cell.bounds.z1),
+    };
+  }
+
+  for (const panel of topology.panels) {
+    panel.bounds = {
+      x0: mapX(panel.bounds.x0),
+      x1: mapX(panel.bounds.x1),
+      y0: mapY(panel.bounds.y0),
+      y1: mapY(panel.bounds.y1),
+      z0: mapZ(panel.bounds.z0),
+      z1: mapZ(panel.bounds.z1),
+    };
+    panel.coord = panel.bounds[`${panel.axis}0`];
+    panel.clearOpening = computeClearOpening(panel.axis, panel.bounds, newP);
+  }
+
+  for (const list of [topology.customRails, topology.deletedRails]) {
+    for (const r of list || []) {
+      const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== r.axis);
+      r.u = mappers[uAx](r.u);
+      r.v = mappers[vAx](r.v);
+      r.lo = mappers[r.axis](r.lo);
+      r.hi = mappers[r.axis](r.hi);
+    }
+  }
+
+  if (topology.jointConnections) {
+    const remapped = {};
+    for (const [key, val] of Object.entries(topology.jointConnections)) {
+      const parts = key.split('|');
+      if (parts.length === 3 && parts.every((s) => Number.isFinite(Number(s)))) {
+        remapped[`${mapX(Number(parts[0]))}|${mapY(Number(parts[1]))}|${mapZ(Number(parts[2]))}`] = val;
+      } else {
+        remapped[key] = val;
+      }
+    }
+    topology.jointConnections = remapped;
+  }
+
+  topology.profile = newP;
+  topology.bounds = { width: newW, depth: newD, height: newH };
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+function mergePanelsAcrossSeam(topology, sepAxis, seamVal) {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    outer: for (let i = 0; i < topology.panels.length; i++) {
+      for (let j = i + 1; j < topology.panels.length; j++) {
+        const a = topology.panels[i];
+        const b = topology.panels[j];
+        if (a.axis === sepAxis || b.axis !== a.axis) continue;
+        if (Math.abs(a.coord - b.coord) > EPS) continue;
+        if (a.partitionId !== b.partitionId) continue;
+
+        const spanAxis = ['x', 'y', 'z'].find((ax) => ax !== a.axis && ax !== sepAxis);
+        const sameSpan =
+          Math.abs(a.bounds[`${spanAxis}0`] - b.bounds[`${spanAxis}0`]) < EPS &&
+          Math.abs(a.bounds[`${spanAxis}1`] - b.bounds[`${spanAxis}1`]) < EPS;
+        if (!sameSpan) continue;
+
+        let lo = null, hi = null;
+        if (
+          Math.abs(a.bounds[`${sepAxis}1`] - seamVal) < EPS &&
+          Math.abs(b.bounds[`${sepAxis}0`] - seamVal) < EPS
+        ) {
+          lo = a.bounds[`${sepAxis}0`];
+          hi = b.bounds[`${sepAxis}1`];
+        } else if (
+          Math.abs(b.bounds[`${sepAxis}1`] - seamVal) < EPS &&
+          Math.abs(a.bounds[`${sepAxis}0`] - seamVal) < EPS
+        ) {
+          lo = b.bounds[`${sepAxis}0`];
+          hi = a.bounds[`${sepAxis}1`];
+        }
+
+        if (lo !== null) {
+          const newBounds = { ...a.bounds, [`${sepAxis}0`]: lo, [`${sepAxis}1`]: hi };
+          const baseA = a.id.replace(/_(L|R|B|T|Bk|Fr)$/, '');
+          const baseB = b.id.replace(/_(L|R|B|T|Bk|Fr)$/, '');
+          topology.panels.splice(j, 1);
+          topology.panels[i] = {
+            ...a,
+            id: baseA === baseB ? baseA : a.id,
+            bounds: newBounds,
+            clearOpening: computeClearOpening(a.axis, newBounds, topology.profile),
+          };
+          changed = true;
+          break outer;
+        }
+      }
+    }
+  }
+}
+
+export function moveCellFace(topology, cellId, axis, side, targetCoord) {
+  if (!['x', 'y', 'z'].includes(axis) || !['min', 'max'].includes(side)) {
+    throw new Error(`Invalid face move (${axis}, ${side}).`);
+  }
+  const cell = topology.cells.find((c) => c.id === cellId);
+  if (!cell) throw new Error(`Cell '${cellId}' not found.`);
+
+  const p = topology.profile;
+  const hp = p / 2;
+  const minClear = p;
+  const [u, v] = ['x', 'y', 'z'].filter((k) => k !== axis);
+  const a0 = `${axis}0`;
+  const a1 = `${axis}1`;
+  const dimKey = axis === 'x' ? 'width' : axis === 'y' ? 'height' : 'depth';
+
+  const oldVal = side === 'max' ? cell.bounds[a1] : cell.bounds[a0];
+  const newVal = round2(targetCoord);
+  if (Math.abs(newVal - oldVal) < EPS) return topology;
+
+  const overlapsUV = (bA, bB) =>
+    Math.min(bA[`${u}1`], bB[`${u}1`]) - Math.max(bA[`${u}0`], bB[`${u}0`]) > EPS &&
+    Math.min(bA[`${v}1`], bB[`${v}1`]) - Math.max(bA[`${v}0`], bB[`${v}0`]) > EPS;
+
+  const sideLow = new Set();
+  const sideHigh = new Set();
+
+  const isGlobalOuterMax = side === 'max' && Math.abs(oldVal - (topology.bounds[dimKey] - hp)) < EPS;
+  const isGlobalOuterMin = side === 'min' && Math.abs(oldVal - hp) < EPS;
+
+  if (isGlobalOuterMax) {
+    for (const c of topology.cells) {
+      if (Math.abs(c.bounds[a1] - oldVal) < EPS) sideLow.add(c);
+    }
+  } else if (isGlobalOuterMin) {
+    for (const c of topology.cells) {
+      if (Math.abs(c.bounds[a0] - oldVal) < EPS) sideHigh.add(c);
+    }
+  } else {
+    if (side === 'max') sideLow.add(cell);
+    else sideHigh.add(cell);
+
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const c of topology.cells) {
+        if (Math.abs(c.bounds[a0] - oldVal) < EPS && !sideHigh.has(c)) {
+          if ([...sideLow].some((lo) => overlapsUV(lo.bounds, c.bounds))) {
+            sideHigh.add(c);
+            grew = true;
+          }
+        }
+        if (Math.abs(c.bounds[a1] - oldVal) < EPS && !sideLow.has(c)) {
+          if ([...sideHigh].some((hi) => overlapsUV(hi.bounds, c.bounds))) {
+            sideLow.add(c);
+            grew = true;
+          }
+        }
+      }
+    }
+  }
+
+  for (const c of sideLow) {
+    const clear = round2(newVal - c.bounds[a0] - p);
+    if (clear < minClear) {
+      throw new Error(`Cell ${c.label} would become too small (${clear} mm < ${minClear} mm min).`);
+    }
+  }
+  for (const c of sideHigh) {
+    const clear = round2(c.bounds[a1] - newVal - p);
+    if (clear < minClear) {
+      throw new Error(`Cell ${c.label} would become too small (${clear} mm < ${minClear} mm min).`);
+    }
+  }
+
+  const movedCells = [...sideLow, ...sideHigh];
+  const uMin = Math.min(...movedCells.map((c) => c.bounds[`${u}0`]));
+  const uMax = Math.max(...movedCells.map((c) => c.bounds[`${u}1`]));
+  const vMin = Math.min(...movedCells.map((c) => c.bounds[`${v}0`]));
+  const vMax = Math.max(...movedCells.map((c) => c.bounds[`${v}1`]));
+
+  mergePanelsAcrossSeam(topology, axis, oldVal);
+
+  for (const panel of topology.panels) {
+    const pb = panel.bounds;
+    const insideFootprint =
+      pb[`${u}0`] >= uMin - EPS && pb[`${u}1`] <= uMax + EPS &&
+      pb[`${v}0`] >= vMin - EPS && pb[`${v}1`] <= vMax + EPS;
+
+    if (panel.axis === axis && Math.abs(panel.coord - oldVal) < EPS && insideFootprint) {
+      panel.coord = newVal;
+      pb[a0] = newVal;
+      pb[a1] = newVal;
+      continue;
+    }
+
+    if (panel.axis !== axis && insideFootprint) {
+      let changed = false;
+      if (Math.abs(pb[a1] - oldVal) < EPS && newVal > pb[a0] + p) {
+        pb[a1] = newVal;
+        changed = true;
+      } else if (Math.abs(pb[a0] - oldVal) < EPS && newVal < pb[a1] - p) {
+        pb[a0] = newVal;
+        changed = true;
+      }
+      if (changed) {
+        panel.clearOpening = computeClearOpening(panel.axis, pb, p);
+      }
+    }
+  }
+
+  for (const c of sideLow) c.bounds[a1] = newVal;
+  for (const c of sideHigh) c.bounds[a0] = newVal;
+
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+export function resizeCell(topology, cellId, axis, targetClearMm) {
+  const p = topology.profile;
+  const hp = p / 2;
+  if (!Number.isFinite(targetClearMm) || targetClearMm < p) {
+    throw new Error(`Clear dimension must be at least ${p} mm.`);
+  }
+  const cell = topology.cells.find((c) => c.id === cellId);
+  if (!cell) throw new Error(`Cell '${cellId}' not found.`);
+
+  const [u, v] = ['x', 'y', 'z'].filter((k) => k !== axis);
+  const a0 = `${axis}0`;
+  const a1 = `${axis}1`;
+  const dimKey = axis === 'x' ? 'width' : axis === 'y' ? 'height' : 'depth';
+
+  const overlapsUV = (bA, bB) =>
+    Math.min(bA[`${u}1`], bB[`${u}1`]) - Math.max(bA[`${u}0`], bB[`${u}0`]) > EPS &&
+    Math.min(bA[`${v}1`], bB[`${v}1`]) - Math.max(bA[`${v}0`], bB[`${v}0`]) > EPS;
+
+  const hasNeighborAbove = topology.cells.some(
+    (o) => o.id !== cell.id && Math.abs(o.bounds[a0] - cell.bounds[a1]) < EPS && overlapsUV(cell.bounds, o.bounds)
+  );
+  const hasNeighborBelow = topology.cells.some(
+    (o) => o.id !== cell.id && Math.abs(o.bounds[a1] - cell.bounds[a0]) < EPS && overlapsUV(cell.bounds, o.bounds)
+  );
+  const maxIsOuterWall = Math.abs(cell.bounds[a1] - (topology.bounds[dimKey] - hp)) < EPS;
+
+  if (!hasNeighborAbove && maxIsOuterWall && hasNeighborBelow) {
+    return moveCellFace(topology, cellId, axis, 'min', cell.bounds[a1] - p - targetClearMm);
+  }
+  return moveCellFace(topology, cellId, axis, 'max', cell.bounds[a0] + p + targetClearMm);
+}
+
+export function splitCell(topology, cellId, axis, ratio = 0.5, { mount = 'flush', enabled = true } = {}) {
+  if (!['x', 'y', 'z'].includes(axis)) {
+    throw new Error(`Axis must be 'x', 'y', or 'z' (got '${axis}').`);
+  }
+  if (ratio <= 0 || ratio >= 1) {
+    throw new Error(`Ratio must be between 0 and 1 (got ${ratio}).`);
+  }
+
+  const actualEnabled = mount === 'none' ? false : enabled;
+  const actualMount = mount === 'none' ? 'flush' : mount;
+
+  if (!PANEL_MOUNTS[actualMount]) {
+    throw new Error(`Invalid mount '${actualMount}'. Use: ${Object.keys(PANEL_MOUNTS).join(', ')}.`);
+  }
+
+  const cellIndex = topology.cells.findIndex((c) => c.id === cellId);
+  if (cellIndex === -1) {
+    throw new Error(`Cell '${cellId}' not found.`);
+  }
+
+  const cell = topology.cells[cellIndex];
+  const b = cell.bounds;
+  const p = topology.profile;
+
+  const minKey = `${axis}0`;
+  const maxKey = `${axis}1`;
+  const span = b[maxKey] - b[minKey];
+  const coord = round2(b[minKey] + span * ratio);
+
+  const clearA = round2((coord - b[minKey]) - p);
+  const clearB = round2((b[maxKey] - coord) - p);
+  const minClear = p;
+
+  if (clearA < minClear || clearB < minClear) {
+    throw new Error(
+      `Split rejected on Cell ${cell.label || cellId}: smallest clear bay (${Math.min(clearA, clearB)} mm) is below ${minClear} mm minimum.`
+    );
+  }
+
+  let childA, childB, kind, panelBounds;
+  if (axis === 'x') {
+    kind = 'vertical-wall';
+    panelBounds = { x0: coord, x1: coord, y0: b.y0, y1: b.y1, z0: b.z0, z1: b.z1 };
+    childA = { id: `${cellId}_L`, parent: cellId, bounds: { ...b, x1: coord } };
+    childB = { id: `${cellId}_R`, parent: cellId, bounds: { ...b, x0: coord } };
+  } else if (axis === 'y') {
+    kind = 'shelf';
+    panelBounds = { x0: b.x0, x1: b.x1, y0: coord, y1: coord, z0: b.z0, z1: b.z1 };
+    childA = { id: `${cellId}_B`, parent: cellId, bounds: { ...b, y1: coord } };
+    childB = { id: `${cellId}_T`, parent: cellId, bounds: { ...b, y0: coord } };
+  } else {
+    kind = 'depth-wall';
+    panelBounds = { x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, z0: coord, z1: coord };
+    childA = { id: `${cellId}_Bk`, parent: cellId, bounds: { ...b, z1: coord } };
+    childB = { id: `${cellId}_Fr`, parent: cellId, bounds: { ...b, z0: coord } };
+  }
+
+  const partitionId = `p${topology._nextId.partition++}`;
+  const panel = {
+    id: `panel_${partitionId}`,
+    partitionId,
+    kind,
+    axis,
+    coord,
+    mount: actualMount,
+    enabled: actualEnabled,
+    keepExposed: false,
+    bounds: panelBounds,
+    clearOpening: computeClearOpening(axis, panelBounds, p),
+  };
+
+  topology.panels.push(panel);
+  topology.cells.splice(cellIndex, 1, childA, childB);
+
+  syncEdgesAndPanels(topology);
+
+  return { panel, cells: [childA, childB] };
+}
+
+export function removeCell(topology, cellId) {
+  if (topology.cells.length <= 1) {
+    throw new Error('Cannot remove the last remaining cell.');
+  }
+  const idx = topology.cells.findIndex((c) => c.id === cellId);
+  if (idx === -1) {
+    throw new Error(`Cell '${cellId}' not found.`);
+  }
+
+  const [removed] = topology.cells.splice(idx, 1);
+  syncEdgesAndPanels(topology);
+  return { removedCell: removed };
+}
+
+function findSharedFace(cellA, cellB) {
+  const a = cellA.bounds;
+  const b = cellB.bounds;
+  const labels = {
+    x: ['right', 'left'],
+    y: ['above', 'below'],
+    z: ['front', 'back'],
+  };
+
+  for (const ax of ['x', 'y', 'z']) {
+    const [u, v] = ['x', 'y', 'z'].filter((k) => k !== ax);
+    const sameOtherAxes =
+      Math.abs(a[`${u}0`] - b[`${u}0`]) < EPS &&
+      Math.abs(a[`${u}1`] - b[`${u}1`]) < EPS &&
+      Math.abs(a[`${v}0`] - b[`${v}0`]) < EPS &&
+      Math.abs(a[`${v}1`] - b[`${v}1`]) < EPS;
+    if (!sameOtherAxes) continue;
+
+    if (Math.abs(a[`${ax}1`] - b[`${ax}0`]) < EPS) {
+      return {
+        axis: ax,
+        coord: a[`${ax}1`],
+        direction: labels[ax][0],
+        faceRect: { u, v, u0: a[`${u}0`], u1: a[`${u}1`], v0: a[`${v}0`], v1: a[`${v}1`] },
+        mergedBounds: { ...a, [`${ax}1`]: b[`${ax}1`] },
+      };
+    }
+    if (Math.abs(b[`${ax}1`] - a[`${ax}0`]) < EPS) {
+      return {
+        axis: ax,
+        coord: b[`${ax}1`],
+        direction: labels[ax][1],
+        faceRect: { u, v, u0: a[`${u}0`], u1: a[`${u}1`], v0: a[`${v}0`], v1: a[`${v}1`] },
+        mergedBounds: { ...a, [`${ax}0`]: b[`${ax}0`] },
+      };
+    }
+  }
+  return null;
+}
+
+export function getMergeableNeighbors(topology, cellId) {
+  const cell = topology.cells.find((c) => c.id === cellId);
+  if (!cell) return [];
+
+  const neighbors = [];
+  for (const other of topology.cells) {
+    if (other.id === cellId) continue;
+    const shared = findSharedFace(cell, other);
+    if (shared) {
+      neighbors.push({
+        cellId: other.id,
+        label: other.label || other.id,
+        axis: shared.axis,
+        direction: shared.direction,
+      });
+    }
+  }
+  return neighbors;
+}
+
+export function mergeCells(topology, cellIdA, cellIdB) {
+  const idxA = topology.cells.findIndex((c) => c.id === cellIdA);
+  const idxB = topology.cells.findIndex((c) => c.id === cellIdB);
+  if (idxA === -1 || idxB === -1) {
+    throw new Error(`Cannot merge '${cellIdA}' and '${cellIdB}': one of the cells no longer exists.`);
+  }
+
+  const cellA = topology.cells[idxA];
+  const cellB = topology.cells[idxB];
+  const shared = findSharedFace(cellA, cellB);
+  if (!shared) {
+    throw new Error(`Cells '${cellA.label || cellIdA}' and '${cellB.label || cellIdB}' do not share an exact full face.`);
+  }
+
+  const canRestoreParent =
+    cellA.parent &&
+    cellA.parent === cellB.parent &&
+    !topology.cells.some((c) => c.id === cellA.parent);
+
+  const mergedCell = {
+    id: canRestoreParent ? cellA.parent : `m${topology._nextId.merge++}`,
+    parent: null,
+    bounds: shared.mergedBounds,
+  };
+
+  const firstIdx = Math.min(idxA, idxB);
+  const secondIdx = Math.max(idxA, idxB);
+  topology.cells.splice(secondIdx, 1);
+  topology.cells.splice(firstIdx, 1, mergedCell);
+
+  const { u, v, u0, u1, v0, v1 } = shared.faceRect;
+  topology.panels = topology.panels.filter((panel) => {
+    if (panel.axis !== shared.axis || Math.abs(panel.coord - shared.coord) > EPS) return true;
+    const insideFace =
+      panel.bounds[`${u}0`] >= u0 - EPS &&
+      panel.bounds[`${u}1`] <= u1 + EPS &&
+      panel.bounds[`${v}0`] >= v0 - EPS &&
+      panel.bounds[`${v}1`] <= v1 + EPS;
+    return !insideFace;
+  });
+
+  syncEdgesAndPanels(topology);
+  return { mergedCell };
+}
+
+export function setPanelMount(topology, panelId, mount) {
+  if (!PANEL_MOUNTS[mount]) {
+    throw new Error(`Invalid mount '${mount}'. Use: ${Object.keys(PANEL_MOUNTS).join(', ')}.`);
+  }
+  const panel = topology.panels.find((p) => p.id === panelId);
+  if (!panel) throw new Error(`Panel '${panelId}' not found.`);
+  panel.mount = mount;
+  return panel;
+}
+
+export function setPanelEnabled(topology, panelId, enabled) {
+  const panel = topology.panels.find((p) => p.id === panelId);
+  if (!panel) throw new Error(`Panel '${panelId}' not found.`);
+  panel.enabled = Boolean(enabled);
+  if (enabled) panel.keepExposed = true;
+  return panel;
+}
+
+export function generateBOM(topology, { slotDepth = 5, clearance = 1 } = {}) {
+  const extrusionGroups = new Map();
+  let totalExtrusionMm = 0;
+
+  for (const edge of topology.edges) {
+    const key = `${edge.profile}|${edge.cutLength}`;
+    const group = extrusionGroups.get(key) || {
+      profile: `${edge.profile}${edge.profile}`,
+      cutLength: edge.cutLength,
+      qty: 0,
+      roles: new Set(),
+    };
+    group.qty += 1;
+    group.roles.add(edge.role);
+    extrusionGroups.set(key, group);
+    totalExtrusionMm += edge.cutLength;
+  }
+
+  const extrusions = [...extrusionGroups.values()]
+    .map((g) => ({ ...g, roles: [...g.roles] }))
+    .sort((a, b) => b.cutLength - a.cutLength);
+
+  const allPanels = topology.panels.map((p) => ({
+    ...calculatePanelCut(p, { profile: topology.profile, slotDepth, clearance }),
+    label: p.label || p.id,
+    enabled: p.enabled !== false,
+  }));
+
+  return {
+    extrusions,
+    totalBars: topology.edges.length,
+    totalMeters: round2(totalExtrusionMm / 1000),
+    panels: allPanels.filter((p) => p.enabled),
+    openSlots: allPanels.filter((p) => !p.enabled),
+    joints: {
+      corners: topology.nodes.filter((n) => n.joint === 'corner').length,
+      tJoints: topology.nodes.filter((n) => n.joint === 'T-joint').length,
+    },
+  };
+}
+
+// --- Node Operations: Add Cell, Add Custom Aluminum Rail, Delete & Restore Rail ---
+
+function railDirLabel(axis, sign) {
+  if (axis === 'x') return sign >= 0 ? '+X right' : '-X left';
+  if (axis === 'y') return sign >= 0 ? '+Y up' : '-Y down';
+  return sign >= 0 ? '+Z front' : '-Z back';
+}
+
+export function getNodeConnectedEdges(topology, nodeId) {
+  const node = getNode(topology, nodeId);
+  if (!node) return [];
+
+  const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+  const segments = [];
+  const seen = new Set();
+
+  for (const edge of topology.edges) {
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+
+    const ax = edge.axis;
+    const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== ax);
+    if (Math.abs(a[uAx] - node[uAx]) > EPS || Math.abs(a[vAx] - node[vAx]) > EPS) continue;
+
+    const eLo = Math.min(a[ax], b[ax]);
+    const eHi = Math.max(a[ax], b[ax]);
+    if (node[ax] < eLo - EPS || node[ax] > eHi + EPS) continue;
+
+    const stops = [eLo, eHi];
+    for (const n of topology.nodes) {
+      if (Math.abs(n[uAx] - node[uAx]) < EPS && Math.abs(n[vAx] - node[vAx]) < EPS) {
+        if (n[ax] >= eLo - EPS && n[ax] <= eHi + EPS) stops.push(n[ax]);
+      }
+    }
+    const sorted = [...new Set(stops.map(round2))].sort((p1, p2) => p1 - p2);
+    const idx = sorted.findIndex((val) => Math.abs(val - node[ax]) < EPS);
+    if (idx === -1) continue;
+
+    const pushSeg = (lo, hi, sign) => {
+      const key = `${ax}|${round2(node[uAx])}|${round2(node[vAx])}|${lo}|${hi}`;
+      if (seen.has(key) || hi - lo <= EPS) return;
+      seen.add(key);
+      const isFull = Math.abs(lo - eLo) < EPS && Math.abs(hi - eHi) < EPS;
+      segments.push({
+        id: key,
+        edgeId: edge.id,
+        axis: ax,
+        u: round2(node[uAx]),
+        v: round2(node[vAx]),
+        lo,
+        hi,
+        profile: edge.profile,
+        cutLength: isFull ? edge.cutLength : round2(Math.max(0, (hi - lo) - edge.profile)),
+        role: edge.role,
+        dir: railDirLabel(ax, sign),
+      });
+    };
+
+    if (idx > 0) pushSeg(sorted[idx - 1], sorted[idx], -1);
+    if (idx < sorted.length - 1) pushSeg(sorted[idx], sorted[idx + 1], 1);
+  }
+
+  return segments.sort((s1, s2) => s1.axis.localeCompare(s2.axis) || s1.dir.localeCompare(s2.dir));
+}
+
+export function getRestorableRails(topology, nodeId = null) {
+  const deleted = topology.deletedRails || [];
+  const node = nodeId ? getNode(topology, nodeId) : null;
+  const p = topology.profile;
+
+  return deleted
+    .map((dr) => {
+      const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== dr.axis);
+      let touchesNode = false;
+      let dir = `${dr.lo}→${dr.hi}`;
+
+      if (node && Math.abs(node[uAx] - dr.u) < EPS && Math.abs(node[vAx] - dr.v) < EPS) {
+        if (Math.abs(node[dr.axis] - dr.lo) < EPS) {
+          touchesNode = true;
+          dir = railDirLabel(dr.axis, 1);
+        } else if (Math.abs(node[dr.axis] - dr.hi) < EPS) {
+          touchesNode = true;
+          dir = railDirLabel(dr.axis, -1);
+        }
+      }
+
+      return {
+        ...dr,
+        profile: p,
+        cutLength: round2(Math.max(0, (dr.hi - dr.lo) - p)),
+        touchesNode,
+        dir,
+      };
+    })
+    .sort((a, b) => Number(b.touchesNode) - Number(a.touchesNode));
+}
+
+// Kept as an exported no-op/sync helper for compatibility (deleted rails now apply inside syncEdgesAndPanels)
+export function reapplyDeletedRails(topology) {
+  return topology;
+}
+
+export function deleteRail(topology, railSpec) {
+  let spec = railSpec;
+  if (typeof railSpec === 'string') {
+    const edge = topology.edges.find((e) => e.id === railSpec);
+    if (!edge) throw new Error(`Rail '${railSpec}' not found.`);
+    const a = getNode(topology, edge.from);
+    const b = getNode(topology, edge.to);
+    const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== edge.axis);
+    spec = {
+      axis: edge.axis,
+      u: round2(a[uAx]),
+      v: round2(a[vAx]),
+      lo: round2(Math.min(a[edge.axis], b[edge.axis])),
+      hi: round2(Math.max(a[edge.axis], b[edge.axis])),
+    };
+  }
+
+  const lo = round2(Math.min(spec.lo, spec.hi));
+  const hi = round2(Math.max(spec.lo, spec.hi));
+
+  // If this segment belonged to a custom ad-lib rail, trim/remove it from customRails too
+  if (topology.customRails?.length) {
+    const nextCustom = [];
+    for (const cr of topology.customRails) {
+      if (cr.axis !== spec.axis || Math.abs(cr.u - spec.u) > EPS || Math.abs(cr.v - spec.v) > EPS) {
+        nextCustom.push(cr);
+        continue;
+      }
+      const rem = subtractIntervals([[cr.lo, cr.hi]], [[lo, hi]]);
+      for (const [s, e] of rem) {
+        nextCustom.push({ ...cr, lo: s, hi: e });
+      }
+    }
+    topology.customRails = nextCustom;
+  }
+
+  topology.deletedRails = topology.deletedRails || [];
+  topology._nextId.deletedRail = topology._nextId.deletedRail || 0;
+  topology.deletedRails.push({
+    id: `dr${topology._nextId.deletedRail++}`,
+    axis: spec.axis,
+    u: round2(spec.u),
+    v: round2(spec.v),
+    lo,
+    hi,
+  });
+
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+export function restoreRail(topology, deletedRailId) {
+  if (!topology.deletedRails) return topology;
+  const idx = topology.deletedRails.findIndex((dr) => dr.id === deletedRailId);
+  if (idx === -1) throw new Error(`Deleted rail '${deletedRailId}' not found.`);
+
+  topology.deletedRails.splice(idx, 1);
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+export function addCustomRail(topology, { axis, u, v, lo, hi }) {
+  if (!['x', 'y', 'z'].includes(axis)) {
+    throw new Error(`Invalid rail axis '${axis}'.`);
+  }
+  const rLo = round2(Math.min(lo, hi));
+  const rHi = round2(Math.max(lo, hi));
+  const p = topology.profile;
+
+  if (rHi - rLo < p) {
+    throw new Error(`Aluminum rail length (${round2(rHi - rLo)} mm) must be at least ${p} mm.`);
+  }
+
+  const rU = round2(u);
+  const rV = round2(v);
+
+  // Clear any overlapping deletedRails on this line so adding a rail back works seamlessly
+  if (topology.deletedRails?.length) {
+    const nextDeleted = [];
+    for (const dr of topology.deletedRails) {
+      if (dr.axis !== axis || Math.abs(dr.u - rU) > EPS || Math.abs(dr.v - rV) > EPS) {
+        nextDeleted.push(dr);
+        continue;
+      }
+      const rem = subtractIntervals([[dr.lo, dr.hi]], [[rLo, rHi]]);
+      for (const [s, e] of rem) {
+        nextDeleted.push({ ...dr, lo: s, hi: e });
+      }
+    }
+    topology.deletedRails = nextDeleted;
+  }
+
+  topology.customRails = topology.customRails || [];
+  topology._nextId.customRail = topology._nextId.customRail || 0;
+  topology.customRails.push({
+    id: `cr${topology._nextId.customRail++}`,
+    axis,
+    u: rU,
+    v: rV,
+    lo: rLo,
+    hi: rHi,
+  });
+
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+export function addCell(topology, rawBounds) {
+  const p = topology.profile;
+  const bounds = {
+    x0: round2(Math.min(rawBounds.x0, rawBounds.x1)),
+    x1: round2(Math.max(rawBounds.x0, rawBounds.x1)),
+    y0: round2(Math.min(rawBounds.y0, rawBounds.y1)),
+    y1: round2(Math.max(rawBounds.y0, rawBounds.y1)),
+    z0: round2(Math.min(rawBounds.z0, rawBounds.z1)),
+    z1: round2(Math.max(rawBounds.z0, rawBounds.z1)),
+  };
+
+  const cw = round2(bounds.x1 - bounds.x0 - p);
+  const ch = round2(bounds.y1 - bounds.y0 - p);
+  const cd = round2(bounds.z1 - bounds.z0 - p);
+  if (cw < p || ch < p || cd < p) {
+    throw new Error(`New cell clear opening (${cw}×${cd}×${ch} mm) must be at least ${p} mm on every side.`);
+  }
+
+  for (const c of topology.cells) {
+    const ox = Math.min(bounds.x1, c.bounds.x1) - Math.max(bounds.x0, c.bounds.x0);
+    const oy = Math.min(bounds.y1, c.bounds.y1) - Math.max(bounds.y0, c.bounds.y0);
+    const oz = Math.min(bounds.z1, c.bounds.z1) - Math.max(bounds.z0, c.bounds.z0);
+    if (ox > EPS && oy > EPS && oz > EPS) {
+      throw new Error(`New cell overlaps existing Cell ${c.label || c.id}.`);
+    }
+  }
+
+  const newCell = { id: `c_add_${topology._nextId.merge++}`, parent: null, bounds };
+  topology.cells.push(newCell);
+  syncEdgesAndPanels(topology);
+  return { cell: newCell };
+}
