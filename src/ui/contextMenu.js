@@ -64,6 +64,7 @@ function injectStyles() {
       font-size: 12px;
     }
     .ctx-btn:hover:not(:disabled) { background: #1e293b; color: #fff; }
+    .ctx-btn:disabled { opacity: 0.42; cursor: not-allowed; }
     .ctx-btn.active { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); }
     .ctx-btn.add:hover:not(:disabled) { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
     .ctx-btn.del:hover:not(:disabled) { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
@@ -139,6 +140,8 @@ export function mountContextMenu({
   onAddFace,
   onDeleteFace,
   onHoverFace,
+  onMergeCell,
+  onHoverCell,
   onStartAddCell,
   onStartAddRail,
   onDeleteRail,
@@ -287,6 +290,7 @@ export function mountContextMenu({
       const addable = ctx.faces.filter((f) => f.canAdd);
       const deletable = ctx.faces.filter((f) => f.canDelete);
       const faceJoints = ctx.faceJoints || [];
+      const mergeNeighbors = ctx.mergeNeighbors || [];
 
       if (ctx.step === 'root') {
         el.innerHTML = `
@@ -303,6 +307,10 @@ export function mountContextMenu({
             <span class="ctx-sub">${deletable.length} active ▸</span>
           </button>
           <div class="ctx-sep"></div>
+          <button type="button" class="ctx-btn" data-step="merge-cell" ${mergeNeighbors.length ? '' : 'disabled'}>
+            <span>⊕ Merge Cell</span>
+            <span class="ctx-sub">${mergeNeighbors.length ? `${mergeNeighbors.length} match ▸` : 'no full neighbor'}</span>
+          </button>
           <button type="button" class="ctx-btn" data-step="face-joints">
             <span>⚙ Face Connections</span>
             <span class="ctx-sub">${faceJoints.length} faces ▸</span>
@@ -312,6 +320,22 @@ export function mountContextMenu({
               <span>+ Add Rail Back</span>
               <span class="ctx-sub">${restorableCount} removed ▸</span>
             </button>` : ''}
+        `;
+      } else if (ctx.step === 'merge-cell') {
+        el.innerHTML = `
+          <div class="ctx-head" title="Drag to move">
+            <button type="button" class="ctx-back" data-step="root">← Back</button>
+            <span><span class="ctx-grip">⋮⋮</span>Merge Cell ${ctx.cellLabel}</span>
+          </div>
+          ${mergeNeighbors
+            .map(
+              (nb) => `
+              <button type="button" class="ctx-btn add" data-merge-target="${nb.cellId}">
+                <span>Merge with Cell ${nb.label}</span>
+                <span class="ctx-sub">${nb.direction}</span>
+              </button>`
+            )
+            .join('')}
         `;
       } else if (ctx.step === 'face-joints') {
         el.innerHTML = `
@@ -411,12 +435,12 @@ export function mountContextMenu({
     el.classList.remove('dragging');
     el.hidden = true;
     onHoverFace?.(null);
+    onHoverCell?.(null);
     onHoverRail?.(null);
     onHoverPair?.(null);
     onClose?.();
   }
 
-  // Drag the floating menu by its header bar
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !ctx) return;
     if (!e.target.closest('.ctx-head')) return;
@@ -456,9 +480,19 @@ export function mountContextMenu({
       ctx.step = stepBtn.dataset.step;
       if (ctx.step !== 'face-joints-detail') ctx.activeFaceKey = null;
       onHoverFace?.(null);
+      onHoverCell?.(null);
       onHoverRail?.(null);
       onHoverPair?.(null);
       render();
+      return;
+    }
+
+    const mergeBtn = e.target.closest('[data-merge-target]');
+    if (mergeBtn) {
+      const { cellId } = ctx;
+      const targetId = mergeBtn.dataset.mergeTarget;
+      close();
+      onMergeCell?.(cellId, targetId);
       return;
     }
 
@@ -555,6 +589,11 @@ export function mountContextMenu({
 
   el.addEventListener('pointerover', (e) => {
     if (!ctx) return;
+    const mergeBtn = e.target.closest('[data-merge-target]');
+    if (mergeBtn) {
+      onHoverCell?.(mergeBtn.dataset.mergeTarget);
+      return;
+    }
     const pairRow = e.target.closest('[data-pair-idx]');
     if (pairRow) {
       const pr = ctx.pairs?.[Number(pairRow.dataset.pairIdx)];
@@ -587,12 +626,14 @@ export function mountContextMenu({
       return;
     }
     if (ctx.step !== 'face-joints-detail') onHoverFace?.(null);
+    onHoverCell?.(null);
     onHoverRail?.(null);
     onHoverPair?.(null);
   });
 
   el.addEventListener('pointerleave', () => {
     if (ctx?.step !== 'face-joints-detail') onHoverFace?.(null);
+    onHoverCell?.(null);
     onHoverRail?.(null);
     onHoverPair?.(null);
   });
@@ -606,13 +647,14 @@ export function mountContextMenu({
   });
 
   return {
-    open({ cellId, cellLabel, faces, faceJoints = [], restorableRails = [], x, y, defaultMount = 'flush' }) {
+    open({ cellId, cellLabel, faces, faceJoints = [], mergeNeighbors = [], restorableRails = [], x, y, defaultMount = 'flush' }) {
       ctx = {
         mode: 'cell',
         cellId,
         cellLabel,
         faces,
         faceJoints,
+        mergeNeighbors,
         activeFaceKey: null,
         restorableRails,
         x,

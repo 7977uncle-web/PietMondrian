@@ -15,7 +15,11 @@ function clearGroup(group) {
   while (group.children.length > 0) {
     const child = group.children.pop();
     child.traverse((obj) => {
-      if (obj.geometry) obj.geometry.dispose();
+      if (obj.geometry && !obj.isSprite) obj.geometry.dispose();
+      if (obj.isSprite && obj.material) {
+        if (obj.material.map) obj.material.map.dispose();
+        obj.material.dispose();
+      }
     });
   }
 }
@@ -104,12 +108,19 @@ export function mountViewport3D(
   container,
   {
     onPick,
+    onSelectObject,
     onContextMenu,
     onNodeContextMenu,
     onDragPreview,
     onDragCellFaceStart,
     onDragCellFace,
     onDragCellFaceEnd,
+    onMoveObjectStart,
+    onMoveObject,
+    onMoveObjectEnd,
+    onSnapStatus,
+    onSnapCommit,
+    onSnapCancel,
     onDrawStatus,
     onDrawCommit,
     onDrawCancel,
@@ -125,7 +136,7 @@ export function mountViewport3D(
     42,
     Math.max(container.clientWidth, 1) / Math.max(container.clientHeight, 1),
     1,
-    20000
+    30000
   );
 
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -140,11 +151,11 @@ export function mountViewport3D(
 
   scene.add(new THREE.AmbientLight(0xffffff, 0.72));
   const keyLight = new THREE.DirectionalLight(0xffffff, 1.1);
-  keyLight.position.set(1200, 1800, 1400);
+  keyLight.position.set(1400, 2000, 1600);
   scene.add(keyLight);
 
   const fillLight = new THREE.DirectionalLight(0x9ec5ff, 0.45);
-  fillLight.position.set(-1000, 600, -900);
+  fillLight.position.set(-1200, 700, -1000);
   scene.add(fillLight);
 
   const axes = new THREE.AxesHelper(140);
@@ -159,12 +170,14 @@ export function mountViewport3D(
     frame: new THREE.MeshStandardMaterial({ color: 0xc2ccd8, metalness: 0.45, roughness: 0.38 }),
     partition: new THREE.MeshStandardMaterial({ color: 0x8da2be, metalness: 0.4, roughness: 0.42 }),
     shared: new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.25, roughness: 0.3 }),
+    inactive: new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.35, roughness: 0.48 }),
   };
 
   const panelMaterials = {
     slot: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.slot, transparent: true, opacity: 0.65, roughness: 0.35 }),
     flush: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.flush, transparent: true, opacity: 0.65, roughness: 0.35 }),
     overlay: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.overlay, transparent: true, opacity: 0.65, roughness: 0.35 }),
+    inactive: new THREE.MeshStandardMaterial({ color: 0x475569, transparent: true, opacity: 0.32, roughness: 0.45 }),
   };
 
   const handleMaterials = {
@@ -179,6 +192,8 @@ export function mountViewport3D(
   const selectedWireMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
   const selectedPanelMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.28, depthWrite: false });
   const selectedPanelWire = new THREE.LineBasicMaterial({ color: 0xfef08a });
+  const mergeCellMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.26, depthWrite: false });
+  const mergeCellWire = new THREE.LineBasicMaterial({ color: 0x86efac });
 
   const previewValidMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false });
   const previewInvalidMat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false });
@@ -190,59 +205,118 @@ export function mountViewport3D(
   const faceAddWire = new THREE.LineBasicMaterial({ color: 0x86efac });
   const faceDelWire = new THREE.LineBasicMaterial({ color: 0xfca5a5 });
 
+  const otherNodeMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8 });
+  const otherNodeSnapMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+  const moveBoxWireMat = new THREE.LineBasicMaterial({ color: 0xfacc15 });
+  const snapMarkerSourceMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, depthTest: false });
+  const snapMarkerTargetMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, depthTest: false });
+  const snapJoinedMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85, depthTest: false });
+
+  // Active object root (moves as one unit when active object's offset changes)
+  const activeRoot = new THREE.Group();
   const extrusionGroup = new THREE.Group();
   const panelGroup = new THREE.Group();
   const cellHitGroup = new THREE.Group();
   const selectionGroup = new THREE.Group();
   const handleGroup = new THREE.Group();
+  const objectGizmoGroup = new THREE.Group();
   const splitGuideGroup = new THREE.Group();
   const faceHighlightGroup = new THREE.Group();
+  const cellHighlightGroup = new THREE.Group();
   const labelGroup = new THREE.Group();
   const dimLabelGroup = new THREE.Group();
 
   splitGuideGroup.visible = false;
-  scene.add(
+  activeRoot.add(
     extrusionGroup, panelGroup, cellHitGroup, selectionGroup,
-    handleGroup, splitGuideGroup, faceHighlightGroup, labelGroup, dimLabelGroup
+    handleGroup, objectGizmoGroup, splitGuideGroup, faceHighlightGroup,
+    cellHighlightGroup, labelGroup, dimLabelGroup
   );
 
-  const nodeTools = createNodeTools(scene);
-  const braceRenderer = createBraceRenderer(scene);
+  // Inactive objects & world-space snap markers
+  const otherObjectsGroup = new THREE.Group();
+  const snapOverlayGroup = new THREE.Group();
+  scene.add(activeRoot, otherObjectsGroup, snapOverlayGroup);
+
+  const nodeTools = createNodeTools(activeRoot);
+  const braceRenderer = createBraceRenderer(activeRoot);
 
   let gridHelper = null;
-  let lastBounds = { width: 600, depth: 400, height: 800 };
   let lastOpts = { slotDepth: 5, clearance: 1, panelThickness: 6 };
   let hasFramedCamera = false;
   let cellHitMeshes = [];
   let panelMeshes = [];
   let handleHitMeshes = [];
   let handleVisuals = new Map();
+  let objectGizmoHitMeshes = [];
+  let objectGizmoVisuals = new Map();
+  let otherObjectHitMeshes = [];
+  let otherNodeHitMeshes = [];
+
   let hoveredHandleKey = null;
+  let hoveredGizmoAxis = null;
   let previewPlaneMesh = null;
   let currentGuideMeta = null;
+
   let lastTopology = null;
+  let lastOffset = { x: 0, y: 0, z: 0 };
+  let lastOtherObjects = [];
+  let lastMoveMode = false;
   let lastSelCellId = null;
   let lastSelPanelId = null;
+
   let dragState = null;
   let drawSession = null;
   let railDrawSession = null;
+  let snapSession = null; // { step: 'source' | 'target', sourceNode: null | node, hoveredTarget: null }
+  let liveSnapRingPos = null;
 
-  function resetCamera(bounds = lastBounds) {
-    const center = new THREE.Vector3(bounds.width / 2, bounds.height / 2, bounds.depth / 2);
-    const dist = Math.max(bounds.width, bounds.depth, bounds.height) * 1.65;
-    camera.position.set(center.x + dist * 0.72, center.y + dist * 0.45, center.z + dist * 0.85);
-    controls.target.copy(center);
+  function computeWorldBounds() {
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+
+    const include = (topo, off) => {
+      if (!topo?.bounds) return;
+      minX = Math.min(minX, off.x);
+      maxX = Math.max(maxX, off.x + topo.bounds.width);
+      minY = Math.min(minY, off.y);
+      maxY = Math.max(maxY, off.y + topo.bounds.height);
+      minZ = Math.min(minZ, off.z);
+      maxZ = Math.max(maxZ, off.z + topo.bounds.depth);
+    };
+
+    include(lastTopology, lastOffset);
+    for (const o of lastOtherObjects) include(o.topology, o.offset || { x: 0, y: 0, z: 0 });
+
+    if (!Number.isFinite(minX)) {
+      return { minX: 0, maxX: 600, minY: 0, maxY: 800, minZ: 0, maxZ: 400 };
+    }
+    return { minX, maxX, minY, maxY, minZ, maxZ };
+  }
+
+  function resetCamera() {
+    const wb = computeWorldBounds();
+    const cx = (wb.minX + wb.maxX) / 2;
+    const cy = (wb.minY + wb.maxY) / 2;
+    const cz = (wb.minZ + wb.maxZ) / 2;
+    const span = Math.max(wb.maxX - wb.minX, wb.maxY - wb.minY, wb.maxZ - wb.minZ, 400);
+    const dist = span * 1.55;
+    camera.position.set(cx + dist * 0.72, cy + dist * 0.45, cz + dist * 0.85);
+    controls.target.set(cx, cy, cz);
     controls.update();
   }
 
-  function updateGrid(bounds) {
+  function updateGrid() {
     if (gridHelper) {
       scene.remove(gridHelper);
       gridHelper.geometry.dispose();
     }
-    const size = Math.max(bounds.width, bounds.depth) * 2.5;
-    gridHelper = new THREE.GridHelper(size, 20, 0x3b475c, 0x232a38);
-    gridHelper.position.set(bounds.width / 2, 0, bounds.depth / 2);
+    const wb = computeWorldBounds();
+    const span = Math.max(wb.maxX - wb.minX, wb.maxZ - wb.minZ, 600);
+    const size = Math.ceil((span * 2.6) / 200) * 200;
+    gridHelper = new THREE.GridHelper(size, 24, 0x3b475c, 0x232a38);
+    gridHelper.position.set((wb.minX + wb.maxX) / 2, 0, (wb.minZ + wb.maxZ) / 2);
     scene.add(gridHelper);
   }
 
@@ -256,11 +330,216 @@ export function mountViewport3D(
     }
   }
 
+  function setHoveredGizmo(nextAxis) {
+    if (hoveredGizmoAxis === nextAxis) return;
+    hoveredGizmoAxis = nextAxis;
+    for (const [axis, entry] of objectGizmoVisuals.entries()) {
+      const mat = axis === hoveredGizmoAxis ? handleMaterials.active : handleMaterials[axis];
+      entry.shaft.material = mat;
+      entry.cone.material = mat;
+    }
+  }
+
+  function rebuildSnapOverlays() {
+    clearGroup(snapOverlayGroup);
+
+    // 1. Show emerald markers on nodes already snapped between active object and other objects
+    if (lastTopology && lastOtherObjects.length > 0) {
+      const otherNodes = [];
+      for (const o of lastOtherObjects) {
+        const off = o.offset || { x: 0, y: 0, z: 0 };
+        for (const n of o.topology.nodes) {
+          otherNodes.push({ x: n.x + off.x, y: n.y + off.y, z: n.z + off.z });
+        }
+      }
+      for (const n of lastTopology.nodes) {
+        const wx = n.x + lastOffset.x;
+        const wy = n.y + lastOffset.y;
+        const wz = n.z + lastOffset.z;
+        const touching = otherNodes.some(
+          (on) => Math.hypot(on.x - wx, on.y - wy, on.z - wz) < 1.5
+        );
+        if (touching) {
+          const geo = new THREE.OctahedronGeometry(9, 0);
+          const mesh = new THREE.Mesh(geo, snapJoinedMat);
+          mesh.position.set(wx, wy, wz);
+          mesh.renderOrder = 25;
+          snapOverlayGroup.add(mesh);
+        }
+      }
+    }
+
+    // 2. Live magnetic snap indicator during Move Object drag
+    if (liveSnapRingPos) {
+      const geo = new THREE.SphereGeometry(14, 16, 12);
+      const mesh = new THREE.Mesh(geo, snapMarkerTargetMat);
+      mesh.position.set(liveSnapRingPos.x, liveSnapRingPos.y, liveSnapRingPos.z);
+      mesh.renderOrder = 28;
+      snapOverlayGroup.add(mesh);
+    }
+
+    // 3. Snap Node -> Node session markers
+    if (snapSession?.sourceNode) {
+      const sn = snapSession.sourceNode;
+      const geo = new THREE.SphereGeometry(12, 16, 12);
+      const mesh = new THREE.Mesh(geo, snapMarkerSourceMat);
+      mesh.position.set(sn.x + lastOffset.x, sn.y + lastOffset.y, sn.z + lastOffset.z);
+      mesh.renderOrder = 28;
+      snapOverlayGroup.add(mesh);
+    }
+    if (snapSession?.hoveredTarget) {
+      const tp = snapSession.hoveredTarget.worldPos;
+      const geo = new THREE.SphereGeometry(13, 16, 12);
+      const mesh = new THREE.Mesh(geo, snapMarkerTargetMat);
+      mesh.position.set(tp.x, tp.y, tp.z);
+      mesh.renderOrder = 28;
+      snapOverlayGroup.add(mesh);
+    }
+  }
+
+  function rebuildObjectGizmo(topology, show) {
+    clearGroup(objectGizmoGroup);
+    objectGizmoHitMeshes = [];
+    objectGizmoVisuals.clear();
+    if (!topology || !show) return;
+
+    const { width: w, height: h, depth: d } = topology.bounds;
+    const p = topology.profile;
+
+    // Gold selection outline around active object
+    const boxGeo = new THREE.BoxGeometry(w + 6, h + 6, d + 6);
+    const wire = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), moveBoxWireMat);
+    wire.position.set(w / 2, h / 2, d / 2);
+    objectGizmoGroup.add(wire);
+
+    const shaftLen = Math.max(48, p * 2.6);
+    const coneLen = Math.max(28, p * 1.5);
+    const shaftR = Math.max(6, p * 0.32);
+    const coneR = Math.max(15, p * 0.78);
+    const gap = 16;
+    const up = new THREE.Vector3(0, 1, 0);
+
+    const defs = [
+      { axis: 'x', pos: [w + gap, h / 2, d / 2], dir: [1, 0, 0] },
+      { axis: 'y', pos: [w / 2, h + gap, d / 2], dir: [0, 1, 0] },
+      { axis: 'z', pos: [w / 2, h / 2, d + gap], dir: [0, 0, 1] },
+    ];
+
+    for (const def of defs) {
+      const mat = def.axis === hoveredGizmoAxis ? handleMaterials.active : handleMaterials[def.axis];
+      const arrow = new THREE.Group();
+      arrow.position.set(...def.pos);
+      arrow.quaternion.setFromUnitVectors(up, new THREE.Vector3(...def.dir));
+
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(shaftR, shaftR, shaftLen, 14), mat);
+      shaft.position.y = shaftLen / 2;
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(coneR, coneLen, 18), mat);
+      cone.position.y = shaftLen + coneLen / 2;
+
+      const totalLen = shaftLen + coneLen;
+      const hitMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(coneR * 1.5, coneR * 1.5, totalLen + 20, 12),
+        invisibleHitMat
+      );
+      hitMesh.position.y = totalLen / 2;
+      hitMesh.userData = { kind: 'obj-gizmo', axis: def.axis };
+
+      arrow.add(shaft, cone, hitMesh);
+      objectGizmoGroup.add(arrow);
+      objectGizmoHitMeshes.push(hitMesh);
+      objectGizmoVisuals.set(def.axis, { shaft, cone });
+    }
+  }
+
+  function rebuildOtherObjects(otherObjects) {
+    clearGroup(otherObjectsGroup);
+    otherObjectHitMeshes = [];
+    otherNodeHitMeshes = [];
+
+    for (const obj of otherObjects || []) {
+      const topo = obj.topology;
+      const off = obj.offset || { x: 0, y: 0, z: 0 };
+      const grp = new THREE.Group();
+      grp.position.set(off.x, off.y, off.z);
+
+      const nodeMap = new Map(topo.nodes.map((n) => [n.id, n]));
+
+      for (const edge of topo.edges) {
+        const a = nodeMap.get(edge.from);
+        const b = nodeMap.get(edge.to);
+        const p = edge.profile;
+        const dims =
+          edge.axis === 'x' ? [edge.cutLength, p, p] :
+          edge.axis === 'y' ? [p, edge.cutLength, p] :
+                              [p, p, edge.cutLength];
+        const geo = new THREE.BoxGeometry(...dims);
+        const mesh = new THREE.Mesh(geo, barMaterials.inactive);
+        const pos = edge.center || { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
+        mesh.position.set(pos.x, pos.y, pos.z);
+        mesh.userData = { kind: 'other-object', objectId: obj.id };
+        mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeLineMat));
+        grp.add(mesh);
+        otherObjectHitMeshes.push(mesh);
+      }
+
+      if (panelGroup.visible) {
+        for (const panel of topo.panels) {
+          if (panel.enabled === false) continue;
+          const { cx, cy, cz, dims } = computePanelBox(panel, topo, lastOpts);
+          const geo = new THREE.BoxGeometry(...dims);
+          const mesh = new THREE.Mesh(geo, panelMaterials.inactive);
+          mesh.position.set(cx, cy, cz);
+          mesh.userData = { kind: 'other-object', objectId: obj.id };
+          mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), panelEdgeMat));
+          grp.add(mesh);
+          otherObjectHitMeshes.push(mesh);
+        }
+      }
+
+      // Clickable target nodes on inactive objects (brightened during Snap Node -> Node)
+      const nMat = snapSession?.step === 'target' ? otherNodeSnapMat : otherNodeMat;
+      const visRadius = snapSession?.step === 'target' ? 8.5 : 4.5;
+      for (const node of topo.nodes) {
+        const vis = new THREE.Mesh(new THREE.SphereGeometry(visRadius, 10, 10), nMat);
+        vis.position.set(node.x, node.y, node.z);
+        vis.renderOrder = 24;
+        grp.add(vis);
+
+        const hit = new THREE.Mesh(new THREE.SphereGeometry(18, 8, 8), invisibleHitMat);
+        hit.position.set(node.x, node.y, node.z);
+        hit.userData = {
+          kind: 'other-node',
+          objectId: obj.id,
+          objectName: obj.name,
+          nodeId: node.id,
+          worldPos: { x: node.x + off.x, y: node.y + off.y, z: node.z + off.z },
+        };
+        grp.add(hit);
+        otherNodeHitMeshes.push(hit);
+      }
+
+      // Name badge floating above each inactive object
+      const cv = makeBadgeCanvas(
+        220, 68, 16,
+        'rgba(15, 23, 42, 0.88)',
+        '#64748b',
+        obj.name,
+        'bold 30px system-ui, sans-serif',
+        '#cbd5e1'
+      );
+      const sp = makeSprite(cv, 96, 18);
+      sp.position.set(topo.bounds.width / 2, topo.bounds.height + 36, topo.bounds.depth / 2);
+      grp.add(sp);
+
+      otherObjectsGroup.add(grp);
+    }
+  }
+
   function rebuildFaceHandles(topology, cell, activeKey = null) {
     clearGroup(handleGroup);
     handleHitMeshes = [];
     handleVisuals.clear();
-    if (!cell) return;
+    if (!cell || lastMoveMode || snapSession || drawSession || railDrawSession) return;
 
     const b = cell.bounds;
     const p = topology.profile;
@@ -358,7 +637,7 @@ export function mountViewport3D(
       }
     }
 
-    if (selectedCellId) {
+    if (selectedCellId && !lastMoveMode) {
       const cell = topology.cells.find((c) => c.id === selectedCellId);
       if (cell) {
         const b = cell.bounds;
@@ -408,6 +687,24 @@ export function mountViewport3D(
     faceHighlightGroup.add(mesh);
   }
 
+  function highlightCell(topology, cellId) {
+    clearGroup(cellHighlightGroup);
+    if (!topology || !cellId) return;
+    const cell = topology.cells.find((c) => c.id === cellId);
+    if (!cell) return;
+    const b = cell.bounds;
+    const p = topology.profile;
+    const geo = new THREE.BoxGeometry(
+      Math.max(6, b.x1 - b.x0 - p),
+      Math.max(6, b.y1 - b.y0 - p),
+      Math.max(6, b.z1 - b.z0 - p)
+    );
+    const mesh = new THREE.Mesh(geo, mergeCellMat);
+    mesh.position.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2);
+    mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), mergeCellWire));
+    cellHighlightGroup.add(mesh);
+  }
+
   function updateGuide(topology, selectedCellId, preview, selectedPanelId = null) {
     lastTopology = topology;
     lastSelCellId = selectedCellId;
@@ -439,7 +736,7 @@ export function mountViewport3D(
       boxMesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), selectedWireMat));
       selectionGroup.add(boxMesh);
 
-      rebuildFaceHandles(topology, selectedPanelId || drawSession || railDrawSession ? null : cell, activeHandleKey);
+      rebuildFaceHandles(topology, selectedPanelId ? null : cell, activeHandleKey);
 
       if (preview) {
         const minK = `${preview.axis}0`;
@@ -477,22 +774,40 @@ export function mountViewport3D(
       }
     }
 
+    rebuildObjectGizmo(topology, lastMoveMode && !snapSession && !drawSession && !railDrawSession);
     rebuildLabels(topology, selectedCellId, selectedPanelId);
   }
 
   function renderModel(
     topology,
-    { selectedCellId, selectedPanelId = null, preview, slotDepth = 5, clearance = 1, panelThickness = 6, validation = null } = {}
+    {
+      selectedCellId,
+      selectedPanelId = null,
+      preview,
+      slotDepth = 5,
+      clearance = 1,
+      panelThickness = 6,
+      validation = null,
+      offset = { x: 0, y: 0, z: 0 },
+      otherObjects = [],
+      moveMode = false,
+    } = {}
   ) {
     lastTopology = topology;
+    lastOffset = { x: offset.x || 0, y: offset.y || 0, z: offset.z || 0 };
+    lastOtherObjects = otherObjects || [];
+    lastMoveMode = Boolean(moveMode);
     lastSelCellId = selectedCellId;
     lastSelPanelId = selectedPanelId;
-    lastBounds = topology.bounds;
     lastOpts = { slotDepth, clearance, panelThickness };
-    updateGrid(topology.bounds);
+
+    activeRoot.position.set(lastOffset.x, lastOffset.y, lastOffset.z);
+    activeRoot.updateMatrixWorld(true);
+
+    updateGrid();
 
     if (!hasFramedCamera) {
-      resetCamera(topology.bounds);
+      resetCamera();
       hasFramedCamera = true;
     }
 
@@ -550,7 +865,17 @@ export function mountViewport3D(
 
     nodeTools.rebuildNodes(topology);
     braceRenderer.renderBraces(topology, validation);
+    rebuildOtherObjects(lastOtherObjects);
+    rebuildSnapOverlays();
     updateGuide(topology, selectedCellId, preview, selectedPanelId);
+  }
+
+  function setActiveOffsetLive(offset, snapRingWorldPos = null) {
+    lastOffset = { x: offset.x || 0, y: offset.y || 0, z: offset.z || 0 };
+    liveSnapRingPos = snapRingWorldPos;
+    activeRoot.position.set(lastOffset.x, lastOffset.y, lastOffset.z);
+    activeRoot.updateMatrixWorld(true);
+    rebuildSnapOverlays();
   }
 
   function snapDrawCoord(rawVal, anchorVal, axis, snapMm) {
@@ -595,8 +920,31 @@ export function mountViewport3D(
     return { valid: true, reason: '', clearW, clearH, clearD };
   }
 
+  function startNodeSnap() {
+    cancelAddCellDraw(true);
+    cancelAddRailDraw(true);
+    snapSession = { step: 'source', sourceNode: null, hoveredTarget: null };
+    rebuildFaceHandles(lastTopology, null);
+    rebuildObjectGizmo(lastTopology, false);
+    rebuildOtherObjects(lastOtherObjects);
+    rebuildSnapOverlays();
+    renderer.domElement.style.cursor = 'crosshair';
+    onSnapStatus?.({ step: 'source' });
+  }
+
+  function cancelNodeSnap(silent = false) {
+    if (!snapSession) return;
+    snapSession = null;
+    renderer.domElement.style.cursor = 'grab';
+    rebuildOtherObjects(lastOtherObjects);
+    rebuildSnapOverlays();
+    updateGuide(lastTopology, lastSelCellId, null, lastSelPanelId);
+    if (!silent) onSnapCancel?.();
+  }
+
   function startAddCellDraw(node, { snapMm = 10, profile = 20 } = {}) {
     cancelAddRailDraw(true);
+    cancelNodeSnap(true);
     drawSession = {
       step: 'xy',
       anchor: { x: node.x, y: node.y, z: node.z },
@@ -608,6 +956,7 @@ export function mountViewport3D(
       valid: false,
     };
     rebuildFaceHandles(lastTopology, null);
+    rebuildObjectGizmo(lastTopology, false);
     nodeTools.updateDrawPreview({
       step: 'xy',
       anchor: drawSession.anchor,
@@ -623,16 +972,13 @@ export function mountViewport3D(
     drawSession = null;
     nodeTools.updateDrawPreview(null);
     renderer.domElement.style.cursor = 'grab';
-    if (lastTopology && lastSelCellId && !lastSelPanelId) {
-      const cell = lastTopology.cells.find((c) => c.id === lastSelCellId);
-      rebuildFaceHandles(lastTopology, cell);
-    }
+    updateGuide(lastTopology, lastSelCellId, null, lastSelPanelId);
     if (!silent) onDrawCancel?.();
   }
 
-  // --- Interactive Ad-Lib Aluminum Rail Drawing (auto-locks to X, Y, or Z axis) ---
   function startAddRailDraw(node, { snapMm = 10, profile = 20 } = {}) {
     cancelAddCellDraw(true);
+    cancelNodeSnap(true);
     railDrawSession = {
       anchor: { x: node.x, y: node.y, z: node.z },
       snapMm,
@@ -641,6 +987,7 @@ export function mountViewport3D(
       valid: false,
     };
     rebuildFaceHandles(lastTopology, null);
+    rebuildObjectGizmo(lastTopology, false);
     nodeTools.highlightRail(null);
     renderer.domElement.style.cursor = 'crosshair';
     onRailDrawStatus?.({ axis: 'x', length: 0, valid: false });
@@ -651,10 +998,7 @@ export function mountViewport3D(
     railDrawSession = null;
     nodeTools.highlightRail(null);
     renderer.domElement.style.cursor = 'grab';
-    if (lastTopology && lastSelCellId && !lastSelPanelId) {
-      const cell = lastTopology.cells.find((c) => c.id === lastSelCellId);
-      rebuildFaceHandles(lastTopology, cell);
-    }
+    updateGuide(lastTopology, lastSelCellId, null, lastSelPanelId);
     if (!silent) onRailDrawCancel?.();
   }
 
@@ -689,7 +1033,11 @@ export function mountViewport3D(
     setPointerFromEvent(e);
 
     const { anchor, snapMm, profile } = railDrawSession;
-    const p0 = new THREE.Vector3(anchor.x, anchor.y, anchor.z);
+    const p0 = new THREE.Vector3(
+      anchor.x + lastOffset.x,
+      anchor.y + lastOffset.y,
+      anchor.z + lastOffset.z
+    );
     const orig = raycaster.ray.origin;
     const uDir = raycaster.ray.direction;
     const w0 = new THREE.Vector3().subVectors(orig, p0);
@@ -742,11 +1090,12 @@ export function mountViewport3D(
     const { anchor, snapMm, profile } = drawSession;
 
     if (drawSession.step === 'xy') {
-      const xyPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -anchor.z);
+      const worldZ = anchor.z + lastOffset.z;
+      const xyPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -worldZ);
       if (!raycaster.ray.intersectPlane(xyPlane, dragIntersect)) return;
 
-      drawSession.x1 = snapDrawCoord(dragIntersect.x, anchor.x, 'x', snapMm);
-      drawSession.y1 = snapDrawCoord(dragIntersect.y, anchor.y, 'y', snapMm);
+      drawSession.x1 = snapDrawCoord(dragIntersect.x - lastOffset.x, anchor.x, 'x', snapMm);
+      drawSession.y1 = snapDrawCoord(dragIntersect.y - lastOffset.y, anchor.y, 'y', snapMm);
       const clearW = round1(Math.abs(drawSession.x1 - anchor.x) - profile);
       const clearH = round1(Math.abs(drawSession.y1 - anchor.y) - profile);
       drawSession.valid = clearW >= profile && clearH >= profile;
@@ -759,11 +1108,15 @@ export function mountViewport3D(
       });
       onDrawStatus?.({ step: 'xy', clearW: Math.max(0, clearW), clearH: Math.max(0, clearH), clearD: 0, valid: drawSession.valid, reason: '' });
     } else {
-      const zAnchor = new THREE.Vector3(drawSession.x1, drawSession.y1, anchor.z);
+      const zAnchor = new THREE.Vector3(
+        drawSession.x1 + lastOffset.x,
+        drawSession.y1 + lastOffset.y,
+        anchor.z + lastOffset.z
+      );
       buildAxisDragPlane('z', zAnchor);
       if (!raycaster.ray.intersectPlane(dragPlane, dragIntersect)) return;
 
-      drawSession.z1 = snapDrawCoord(dragIntersect.z, anchor.z, 'z', snapMm);
+      drawSession.z1 = snapDrawCoord(dragIntersect.z - lastOffset.z, anchor.z, 'z', snapMm);
       const bounds = { x0: anchor.x, x1: drawSession.x1, y0: anchor.y, y1: drawSession.y1, z0: anchor.z, z1: drawSession.z1 };
       const check = validateDrawBox(bounds, profile);
       drawSession.valid = check.valid;
@@ -788,6 +1141,7 @@ export function mountViewport3D(
     if (e.key === 'Escape') {
       if (drawSession) cancelAddCellDraw(false);
       if (railDrawSession) cancelAddRailDraw(false);
+      if (snapSession) cancelNodeSnap(false);
     }
   }
 
@@ -798,13 +1152,35 @@ export function mountViewport3D(
     }
     if (e.button !== 0) return;
 
-    if (drawSession || railDrawSession) {
+    if (drawSession || railDrawSession || snapSession) {
       downPos = { x: e.clientX, y: e.clientY };
       return;
     }
 
     setPointerFromEvent(e);
 
+    // 1. Object Move Gizmo arrows (when Move Object mode is ON)
+    if (lastMoveMode && objectGizmoHitMeshes.length > 0 && onMoveObject) {
+      const gHits = raycaster.intersectObjects(objectGizmoHitMeshes, false);
+      if (gHits.length > 0) {
+        const hit = gHits[0];
+        const { axis } = hit.object.userData;
+        buildAxisDragPlane(axis, hit.point);
+        dragState = {
+          type: 'obj-move',
+          axis,
+          startOffset: { ...lastOffset },
+          startHitAxisVal: hit.point[axis],
+        };
+        setHoveredGizmo(axis);
+        controls.enabled = false;
+        renderer.domElement.style.cursor = 'grabbing';
+        onMoveObjectStart?.();
+        return;
+      }
+    }
+
+    // 2. Cell Face resize arrows
     if (handleGroup.visible && handleHitMeshes.length > 0 && onDragCellFace) {
       const handleHits = raycaster.intersectObjects(handleHitMeshes, false);
       if (handleHits.length > 0) {
@@ -820,6 +1196,7 @@ export function mountViewport3D(
       }
     }
 
+    // 3. Split Guide drag plane
     if (splitGuideGroup.visible && previewPlaneMesh && currentGuideMeta && onDragPreview) {
       const planeHits = raycaster.intersectObject(previewPlaneMesh, false);
       if (planeHits.length > 0) {
@@ -843,6 +1220,26 @@ export function mountViewport3D(
   }
 
   function onWindowPointerMove(e) {
+    if (snapSession) {
+      setPointerFromEvent(e);
+      if (snapSession.step === 'source') {
+        const nHits = raycaster.intersectObjects(nodeTools.getHitMeshes(), false);
+        nodeTools.setHoveredNode(nHits.length > 0 ? nHits[0].object.userData.id : null);
+        renderer.domElement.style.cursor = nHits.length > 0 ? 'pointer' : 'crosshair';
+      } else {
+        const tHits = raycaster.intersectObjects(otherNodeHitMeshes, false);
+        const nextTarget = tHits.length > 0 ? tHits[0].object.userData : null;
+        const prevId = snapSession.hoveredTarget ? `${snapSession.hoveredTarget.objectId}:${snapSession.hoveredTarget.nodeId}` : null;
+        const nextId = nextTarget ? `${nextTarget.objectId}:${nextTarget.nodeId}` : null;
+        if (prevId !== nextId) {
+          snapSession.hoveredTarget = nextTarget;
+          rebuildSnapOverlays();
+        }
+        renderer.domElement.style.cursor = nextTarget ? 'pointer' : 'crosshair';
+      }
+      return;
+    }
+
     if (railDrawSession) {
       if (e.buttons === 0) updateRailDrawFromPointer(e);
       renderer.domElement.style.cursor = 'crosshair';
@@ -859,11 +1256,21 @@ export function mountViewport3D(
       setPointerFromEvent(e);
       if (raycaster.ray.intersectPlane(dragPlane, dragIntersect)) {
         const delta = dragIntersect[dragState.axis] - dragState.startHitAxisVal;
-        const rawCoord = dragState.startCoord + delta;
-        if (dragState.type === 'handle') {
-          onDragCellFace?.({ cellId: dragState.cellId, axis: dragState.axis, side: dragState.side, rawCoord });
+        if (dragState.type === 'obj-move') {
+          onMoveObject?.({
+            axis: dragState.axis,
+            startOffset: dragState.startOffset,
+            delta,
+          });
+        } else if (dragState.type === 'handle') {
+          onDragCellFace?.({
+            cellId: dragState.cellId,
+            axis: dragState.axis,
+            side: dragState.side,
+            rawCoord: dragState.startCoord + delta,
+          });
         } else {
-          const rawRatio = (rawCoord - dragState.minBound) / (dragState.maxBound - dragState.minBound);
+          const rawRatio = (dragState.startCoord + delta - dragState.minBound) / (dragState.maxBound - dragState.minBound);
           onDragPreview?.(rawRatio);
         }
       }
@@ -871,6 +1278,18 @@ export function mountViewport3D(
     }
 
     setPointerFromEvent(e);
+    if (lastMoveMode && objectGizmoHitMeshes.length > 0) {
+      const gHits = raycaster.intersectObjects(objectGizmoHitMeshes, false);
+      if (gHits.length > 0) {
+        setHoveredGizmo(gHits[0].object.userData.axis);
+        setHoveredHandle(null);
+        nodeTools.setHoveredNode(null);
+        renderer.domElement.style.cursor = 'move';
+        return;
+      }
+    }
+    setHoveredGizmo(null);
+
     if (handleGroup.visible && handleHitMeshes.length > 0) {
       const hHits = raycaster.intersectObjects(handleHitMeshes, false);
       if (hHits.length > 0) {
@@ -903,6 +1322,10 @@ export function mountViewport3D(
       const moved = Math.hypot(e.clientX - rightDownPos.x, e.clientY - rightDownPos.y);
       rightDownPos = null;
       if (moved <= 5) {
+        if (snapSession) {
+          cancelNodeSnap(false);
+          return;
+        }
         if (railDrawSession) {
           cancelAddRailDraw(false);
           return;
@@ -920,6 +1343,44 @@ export function mountViewport3D(
         const cHits = raycaster.intersectObjects(cellHitMeshes, false);
         const cellId = cHits.length > 0 ? cHits[0].object.userData.id : lastSelCellId;
         if (cellId && onContextMenu) onContextMenu({ cellId, x: e.clientX, y: e.clientY });
+      }
+      return;
+    }
+
+    if (snapSession && downPos) {
+      const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+      downPos = null;
+      if (moved > 5) return;
+
+      setPointerFromEvent(e);
+      if (snapSession.step === 'source') {
+        const nHits = raycaster.intersectObjects(nodeTools.getHitMeshes(), false);
+        if (nHits.length > 0) {
+          const nodeId = nHits[0].object.userData.id;
+          const node = lastTopology?.nodes.find((n) => n.id === nodeId);
+          if (node) {
+            snapSession.sourceNode = node;
+            snapSession.step = 'target';
+            nodeTools.setHoveredNode(null);
+            rebuildOtherObjects(lastOtherObjects);
+            rebuildSnapOverlays();
+            onSnapStatus?.({ step: 'target', sourceNode: node });
+          }
+        }
+      } else {
+        const tHits = raycaster.intersectObjects(otherNodeHitMeshes, false);
+        if (tHits.length > 0) {
+          const target = tHits[0].object.userData;
+          const src = snapSession.sourceNode;
+          cancelNodeSnap(true);
+          onSnapCommit?.({
+            sourceNode: src,
+            targetWorldPos: target.worldPos,
+            targetObjectId: target.objectId,
+            targetObjectName: target.objectName,
+            targetNodeId: target.nodeId,
+          });
+        }
       }
       return;
     }
@@ -974,28 +1435,41 @@ export function mountViewport3D(
     }
 
     if (dragState) {
-      const wasHandle = dragState.type === 'handle';
+      const dragType = dragState.type;
       dragState = null;
+      liveSnapRingPos = null;
       controls.enabled = true;
       renderer.domElement.style.cursor = 'grab';
       setHoveredHandle(null);
-      if (wasHandle) onDragCellFaceEnd?.();
+      setHoveredGizmo(null);
+      if (dragType === 'handle') onDragCellFaceEnd?.();
+      else if (dragType === 'obj-move') onMoveObjectEnd?.();
       return;
     }
 
-    if (!downPos || !onPick) return;
+    if (!downPos) return;
     const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
     downPos = null;
     if (moved > 5) return;
 
     setPointerFromEvent(e);
-    const targets = panelGroup.visible ? [...cellHitMeshes, ...panelMeshes] : [...cellHitMeshes];
-    const rawHits = raycaster.intersectObjects(targets, false);
+    const activeTargets = panelGroup.visible ? [...cellHitMeshes, ...panelMeshes] : [...cellHitMeshes];
+    const allTargets = [...activeTargets, ...otherObjectHitMeshes];
+    const rawHits = raycaster.intersectObjects(allTargets, false);
+    if (rawHits.length === 0) return;
 
+    // If the closest object clicked belongs to another frame, switch active object to it
+    if (rawHits[0].object.userData.kind === 'other-object' && onSelectObject) {
+      onSelectObject(rawHits[0].object.userData.objectId);
+      return;
+    }
+
+    if (!onPick) return;
     const seen = new Set();
     const candidates = [];
     for (const hit of rawHits) {
       const { kind, id } = hit.object.userData;
+      if (kind !== 'cell' && kind !== 'panel') continue;
       const key = `${kind}:${id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1041,14 +1515,18 @@ export function mountViewport3D(
   return {
     renderModel,
     updateGuide,
+    setActiveOffsetLive,
     highlightCellFace,
+    highlightCell,
     highlightRail: (railSpec, mode) => nodeTools.highlightRail(railSpec, mode),
     highlightPair: (topology, pairInfo) => braceRenderer.highlightPair(topology, pairInfo),
+    startNodeSnap,
+    cancelNodeSnap,
     startAddCellDraw,
     cancelAddCellDraw,
     startAddRailDraw,
     cancelAddRailDraw,
-    resetCamera: () => resetCamera(lastBounds),
+    resetCamera,
     setVisibility({ extrusions, panels, xray, preview, labels, dimLabels, braces }) {
       if (typeof extrusions === 'boolean') {
         extrusionGroup.visible = extrusions;
@@ -1056,6 +1534,7 @@ export function mountViewport3D(
       }
       if (typeof panels === 'boolean') {
         panelGroup.visible = panels;
+        rebuildOtherObjects(lastOtherObjects);
         rebuildLabels(lastTopology, lastSelCellId, lastSelPanelId);
       }
       if (typeof preview === 'boolean') splitGuideGroup.visible = preview;
@@ -1067,7 +1546,7 @@ export function mountViewport3D(
       if (typeof braces === 'boolean') braceRenderer.setVisible(braces);
       if (typeof xray === 'boolean') {
         Object.values(panelMaterials).forEach((m) => {
-          m.opacity = xray ? 0.24 : 0.65;
+          if (m !== panelMaterials.inactive) m.opacity = xray ? 0.24 : 0.65;
         });
       }
     },

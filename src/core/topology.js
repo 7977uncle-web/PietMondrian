@@ -695,9 +695,8 @@ export function snapSplitRatio(cell, axis, rawRatio, profile, snapMm = 0) {
   let coord = b[minK] + span * rawRatio;
 
   if (snapMm > 0) {
-    const rawClearA = coord - b[minK] - profile;
-    const snappedClearA = Math.round(rawClearA / snapMm) * snapMm;
-    coord = b[minK] + profile + snappedClearA;
+    const hp = profile / 2;
+    coord = hp + Math.round((coord - hp) / snapMm) * snapMm;
   }
 
   const minCoord = b[minK] + profile * 0.75;
@@ -739,7 +738,7 @@ export function createBoxTopology({ width = 600, depth = 400, height = 800, prof
   return topology;
 }
 
-export function resizeCabinet(topology, { width, depth, height, profile }) {
+export function resizeCabinet(topology, { width, depth, height, profile, snapMm = 0 }) {
   const newP = profile ?? topology.profile;
   const newW = width ?? topology.bounds.width;
   const newD = depth ?? topology.bounds.depth;
@@ -762,12 +761,39 @@ export function resizeCabinet(topology, { width, depth, height, profile }) {
   const newSpanY = newH - newP;
   const newSpanZ = newD - newP;
 
-  const mapX = (v) => round2(newHp + ((v - oldHp) / oldSpanX) * newSpanX);
-  const mapY = (v) => round2(newHp + ((v - oldHp) / oldSpanY) * newSpanY);
-  const mapZ = (v) => round2(newHp + ((v - oldHp) / oldSpanZ) * newSpanZ);
-  const mappers = { x: mapX, y: mapY, z: mapZ };
+ const minClear = newP;
 
-  const minClear = newP;
+  const makeMapper = (oldSpan, newSpan, step) => (v) => {
+    if (Math.abs(v - oldHp) < EPS) return newHp;
+    if (Math.abs(v - (oldHp + oldSpan)) < EPS) return round2(newHp + newSpan);
+    const raw = newHp + ((v - oldHp) / oldSpan) * newSpan;
+    if (step > 0) {
+      const snapped = newHp + Math.round((raw - newHp) / step) * step;
+      return round2(Math.max(newHp + newP, Math.min(newHp + newSpan - newP, snapped)));
+    }
+    return round2(raw);
+  };
+
+  const buildMappers = (step) => ({
+    x: makeMapper(oldSpanX, newSpanX, step),
+    y: makeMapper(oldSpanY, newSpanY, step),
+    z: makeMapper(oldSpanZ, newSpanZ, step),
+  });
+
+  const allCellsValid = (m) =>
+    topology.cells.every((cell) => {
+      const cw = round2(m.x(cell.bounds.x1) - m.x(cell.bounds.x0) - newP);
+      const ch = round2(m.y(cell.bounds.y1) - m.y(cell.bounds.y0) - newP);
+      const cd = round2(m.z(cell.bounds.z1) - m.z(cell.bounds.z0) - newP);
+      return cw >= minClear && ch >= minClear && cd >= minClear;
+    });
+
+  let mappers = buildMappers(snapMm);
+  if (snapMm > 0 && !allCellsValid(mappers)) {
+    mappers = buildMappers(1);
+    if (!allCellsValid(mappers)) mappers = buildMappers(0);
+  }
+  const { x: mapX, y: mapY, z: mapZ } = mappers;
 
   for (const cell of topology.cells) {
     const nx0 = mapX(cell.bounds.x0), nx1 = mapX(cell.bounds.x1);
