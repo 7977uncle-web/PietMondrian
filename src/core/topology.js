@@ -569,17 +569,100 @@ function getPanelCellSides(topology, panel) {
   return { hasMinus, hasPlus, count: (hasMinus ? 1 : 0) + (hasPlus ? 1 : 0) };
 }
 
+function getAllowedOverlayDirs(topology, panel) {
+  if (!topology || !panel) return [];
+  const ax = panel.axis;
+  const [u, v] = ['x', 'y', 'z'].filter((k) => k !== ax);
+  const b = panel.bounds;
+  const u0 = b[`${u}0`], u1 = b[`${u}1`];
+  const v0 = b[`${v}0`], v1 = b[`${v}1`];
+  const corners = [
+    [u0, v0],
+    [u0, v1],
+    [u1, v0],
+    [u1, v1],
+  ];
+
+  const sides = getPanelCellSides(topology, panel);
+  const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+  const allowed = [];
+
+  for (const dir of [1, -1]) {
+    if (dir === 1 && sides.hasPlus) continue;
+    if (dir === -1 && sides.hasMinus) continue;
+
+    let blockedInterior = false;
+    const blockedCorners = new Set();
+
+    for (const edge of topology.edges || []) {
+      if (edge.axis !== ax) continue;
+      const nA = nodeMap.get(edge.from);
+      const nB = nodeMap.get(edge.to);
+      if (!nA || !nB) continue;
+
+      const lo = Math.min(nA[ax], nB[ax]);
+      const hi = Math.max(nA[ax], nB[ax]);
+      const protrudes =
+        dir === 1
+          ? hi > panel.coord + EPS && lo <= panel.coord + EPS
+          : lo < panel.coord - EPS && hi >= panel.coord - EPS;
+      if (!protrudes) continue;
+
+      const eU = nA[u];
+      const eV = nA[v];
+
+      // A column passing strictly through the panel opening blocks this side
+      if (eU > u0 + EPS && eU < u1 - EPS && eV > v0 + EPS && eV < v1 - EPS) {
+        blockedInterior = true;
+        break;
+      }
+
+      // Track corners where columns continue past the panel plane
+      for (let i = 0; i < corners.length; i++) {
+        if (Math.abs(eU - corners[i][0]) <= EPS && Math.abs(eV - corners[i][1]) <= EPS) {
+          blockedCorners.add(i);
+        }
+      }
+    }
+
+    if (!blockedInterior && blockedCorners.size < 4) {
+      allowed.push(dir);
+    }
+  }
+
+  return allowed;
+}
+
+export function canPanelUseOverlay(topology, panelOrId) {
+  const panel =
+    typeof panelOrId === 'string'
+      ? topology?.panels.find((p) => p.id === panelOrId)
+      : panelOrId;
+  if (!panel) return false;
+  return getAllowedOverlayDirs(topology, panel).length > 0;
+}
+
 function pruneFloatingPanels(topology) {
   topology.panels = topology.panels.filter((panel) => {
     if (panel.clearOpening.u < MIN_PANEL_CLEAR || panel.clearOpening.v < MIN_PANEL_CLEAR) {
       return false;
     }
     const sides = getPanelCellSides(topology, panel);
-    if (sides.count === 0) return false;
+    if (sides.count === 0 && panel.source !== 'manual') return false;
     if (!isPanelFramed(topology, panel)) return false;
 
     if (panel.axis !== 'y' && sides.count < 2 && !panel.keepExposed) {
       panel.enabled = false;
+    }
+
+    if (panel.mount === 'overlay') {
+      const allowedDirs = getAllowedOverlayDirs(topology, panel);
+      if (allowedDirs.length === 0) {
+        panel.mount = 'flush';
+        panel.mergedOverlay = false;
+      } else if (!allowedDirs.includes(panel.overlayDir)) {
+        panel.overlayDir = allowedDirs[0];
+      }
     }
     return true;
   });
@@ -1319,6 +1402,18 @@ export function setPanelMount(topology, panelId, mount) {
     }
   }
 
+  if (mount === 'overlay') {
+    const allowedDirs = getAllowedOverlayDirs(topology, panel);
+    if (allowedDirs.length === 0) {
+      throw new Error(
+        'Cannot use Overlay mount: panel is enclosed on both sides by cells or columns. Use Flush or Slot.'
+      );
+    }
+    if (!allowedDirs.includes(panel.overlayDir)) {
+      panel.overlayDir = allowedDirs[0];
+    }
+  }
+
   panel.mount = mount;
   if (mount !== 'overlay') panel.mergedOverlay = false;
   return panel;
@@ -1708,6 +1803,170 @@ export function addCell(topology, rawBounds) {
   topology.cells.push(newCell);
   syncEdgesAndPanels(topology);
   return { cell: newCell };
+}
+
+export function extrudeRailToPanel(topology, edgeId, { dirAxis, distance, mount = 'flush' } = {}) {
+  const edge = topology.edges.find((e) => e.id === edgeId);
+  if (!edge) throw new Error(`Rail '${edgeId}' not found.`);
+
+  const railAxis = edge.axis;
+  if (!['x', 'y', 'z'].includes(dirAxis) || dirAxis === railAxis) {
+    throw new Error(`Invalid extrude axis '${dirAxis}' for ${railAxis.toUpperCase()} rail.`);
+  }
+
+  const p = topology.profile;
+  const dist = round2(Number(distance) || 0);
+  const minDist = round2(p + MIN_PANEL_CLEAR);
+  if (Math.abs(dist) < minDist) {
+    throw new Error(`Extrude distance (${Math.abs(dist)} mm) must be at least ${minDist} mm.`);
+  }
+
+  const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+  const a = nodeMap.get(edge.from);
+  const b = nodeMap.get(edge.to);
+  if (!a || !b) throw new Error(`Rail '${edgeId}' endpoints not found.`);
+
+  const normalAxis = ['x', 'y', 'z'].find((k) => k !== railAxis && k !== dirAxis);
+  const coord = round2(a[normalAxis]);
+
+  const r0 = round2(Math.min(a[railAxis], b[railAxis]));
+  const r1 = round2(Math.max(a[railAxis], b[railAxis]));
+  if (r1 - r0 - p < MIN_PANEL_CLEAR) {
+    throw new Error(`Rail clear span (${round2(r1 - r0 - p)} mm) is too short for a panel.`);
+  }
+
+  const dStart = round2(a[dirAxis]);
+  const dEnd = round2(dStart + dist);
+  const d0 = round2(Math.min(dStart, dEnd));
+  const d1 = round2(Math.max(dStart, dEnd));
+
+  // Build rail specs using the exact [uAx, vAx] convention from trimAndSyncBounds
+  const makeRailSpec = (axis, ptMap, lo, hi) => {
+    const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== axis);
+    return {
+      axis,
+      u: round2(ptMap[uAx]),
+      v: round2(ptMap[vAx]),
+      lo: round2(Math.min(lo, hi)),
+      hi: round2(Math.max(lo, hi)),
+    };
+  };
+
+  const newRails = [
+    makeRailSpec(railAxis, { [dirAxis]: dEnd, [normalAxis]: coord }, r0, r1),
+    makeRailSpec(dirAxis, { [railAxis]: r0, [normalAxis]: coord }, d0, d1),
+    makeRailSpec(dirAxis, { [railAxis]: r1, [normalAxis]: coord }, d0, d1),
+  ];
+
+  // Add all 3 rails in the SAME coordinate frame before calling syncEdgesAndPanels once
+  topology.customRails = topology.customRails || [];
+  topology._nextId.customRail = topology._nextId.customRail || 0;
+
+  for (const spec of newRails) {
+    if (topology.deletedRails?.length) {
+      const nextDeleted = [];
+      for (const dr of topology.deletedRails) {
+        if (dr.axis !== spec.axis || Math.abs(dr.u - spec.u) > EPS || Math.abs(dr.v - spec.v) > EPS) {
+          nextDeleted.push(dr);
+          continue;
+        }
+        const rem = subtractIntervals([[dr.lo, dr.hi]], [[spec.lo, spec.hi]]);
+        for (const [s, e] of rem) {
+          nextDeleted.push({ ...dr, lo: s, hi: e });
+        }
+      }
+      topology.deletedRails = nextDeleted;
+    }
+
+    topology.customRails.push({
+      id: `cr${topology._nextId.customRail++}`,
+      ...spec,
+    });
+  }
+
+  const bounds = {
+    x0: normalAxis === 'x' ? coord : (railAxis === 'x' ? r0 : d0),
+    x1: normalAxis === 'x' ? coord : (railAxis === 'x' ? r1 : d1),
+    y0: normalAxis === 'y' ? coord : (railAxis === 'y' ? r0 : d0),
+    y1: normalAxis === 'y' ? coord : (railAxis === 'y' ? r1 : d1),
+    z0: normalAxis === 'z' ? coord : (railAxis === 'z' ? r0 : d0),
+    z1: normalAxis === 'z' ? coord : (railAxis === 'z' ? r1 : d1),
+  };
+
+  const safeMount = ['flush', 'inset', 'overlay'].includes(mount) ? mount : 'flush';
+  const existing = topology.panels.find(
+    (pn) =>
+      pn.axis === normalAxis &&
+      Math.abs(pn.coord - coord) < EPS &&
+      Math.abs(pn.bounds.x0 - bounds.x0) < EPS &&
+      Math.abs(pn.bounds.x1 - bounds.x1) < EPS &&
+      Math.abs(pn.bounds.y0 - bounds.y0) < EPS &&
+      Math.abs(pn.bounds.y1 - bounds.y1) < EPS &&
+      Math.abs(pn.bounds.z0 - bounds.z0) < EPS &&
+      Math.abs(pn.bounds.z1 - bounds.z1) < EPS
+  );
+
+  let targetPanelId = null;
+  let targetPartitionId = null;
+
+  if (existing) {
+    existing.enabled = true;
+    existing.keepExposed = true;
+    existing.mount = safeMount;
+    targetPanelId = existing.id;
+  } else {
+    topology._nextId.partition = topology._nextId.partition || 0;
+    const idNum = topology._nextId.partition++;
+    targetPanelId = `panel_s${idNum}`;
+    targetPartitionId = `sheet_${idNum}`;
+
+    const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== normalAxis);
+    const kind = normalAxis === 'y' ? 'shelf' : normalAxis === 'x' ? 'divider' : 'back';
+
+    topology.panels.push({
+      id: targetPanelId,
+      partitionId: targetPartitionId,
+      source: 'manual',
+      kind,
+      axis: normalAxis,
+      coord,
+      mount: safeMount,
+      enabled: true,
+      keepExposed: true,
+      overlayDir: 1,
+      bounds,
+      clearOpening: {
+        u: round2(bounds[`${uAx}1`] - bounds[`${uAx}0`] - p),
+        v: round2(bounds[`${vAx}1`] - bounds[`${vAx}0`] - p),
+      },
+    });
+  }
+
+  syncEdgesAndPanels(topology);
+
+  const finalPanel =
+    topology.panels.find((pn) => pn.id === targetPanelId) ||
+    (targetPartitionId ? topology.panels.find((pn) => pn.partitionId === targetPartitionId) : null);
+
+  return { panelId: finalPanel?.id || null };
+}
+
+export function extrudePanelToCell(topology, panelId, { distance } = {}) {
+  const panel = topology.panels.find((pn) => pn.id === panelId);
+  if (!panel) throw new Error(`Panel '${panelId}' not found.`);
+
+  const dist = round2(Number(distance) || 0);
+  const ax = panel.axis;
+  const c0 = round2(panel.coord);
+  const c1 = round2(c0 + dist);
+
+  const rawBounds = {
+    ...panel.bounds,
+    [`${ax}0`]: Math.min(c0, c1),
+    [`${ax}1`]: Math.max(c0, c1),
+  };
+
+  return addCell(topology, rawBounds);
 }
 
 // --- Rail Selection, Full-Line Run, Trim/Cut, and Move ---

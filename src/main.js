@@ -23,6 +23,10 @@ import {
   getCollinearRailRun,
   trimRail,
   moveRails,
+  extrudeRailToPanel,
+  extrudePanelToCell,
+  getMergeableOverlayPanels,
+  canPanelUseOverlay,
 } from './core/topology.js';
 import { getCellFaceStates, addCellFacePanel, deleteCellFacePanel } from './core/cellSheets.js';
 import {
@@ -37,7 +41,7 @@ import { mountViewport3D } from './render/viewport3d.js';
 import { mountSidebar, mountFloatingHud } from './ui/controls.js';
 import { mountContextMenu } from './ui/contextMenu.js';
 import { mountEditor2D } from './ui/editor2d.js';
-import { validatePanelsAndBraces } from './core/panels.js';
+import { validatePanelsAndBraces, getPanelSlotBlockers } from './core/panels.js';
 import { mountPanelInspector } from './ui/panelInspector.js';
 import { mountRailInspector, mountRailLengthPrompt } from './ui/railInspector.js';
 
@@ -786,16 +790,49 @@ floatingWarnFixBtn.addEventListener('click', (e) => {
   const clashes = state.validation?.bracePanelCollisions || [];
   if (brokenIds.length === 0 && clashes.length === 0) return;
   contextMenu.close();
+
+  let switchedCorners = 0;
+  let switchedPanels = 0;
+
   const ok = runEdit((draft) => {
     for (const nodeId of brokenIds) {
       setJointConnectionType(draft, nodeId, 'default');
     }
+
+    const flushedPanels = new Set();
     for (const c of clashes) {
+      if (c.kind === 'insertion_slot_panel') {
+        if (!flushedPanels.has(c.panelId)) {
+          const panel = draft.panels.find((p) => p.id === c.panelId);
+          if (panel && panel.mount !== 'flush') {
+            setPanelMount(draft, c.panelId, 'flush');
+            flushedPanels.add(c.panelId);
+            switchedPanels += 1;
+          }
+        }
+        continue;
+      }
+
       setNodePairConnectionType(draft, c.nodeId, c.pairKey, 'insertion');
+      switchedCorners += 1;
+
+      if (c.kind === 'inner_brace_panel' && !flushedPanels.has(c.panelId)) {
+        const panel = draft.panels.find((p) => p.id === c.panelId);
+        if (panel && panel.mount === 'slot') {
+          setPanelMount(draft, c.panelId, 'flush');
+          flushedPanels.add(c.panelId);
+          switchedPanels += 1;
+        }
+      }
     }
   });
+
   if (ok) {
-    updatePickPill('Auto-fixed node joints & switched clashing corners to Insertion (Undo available)');
+    const notes = [];
+    if (brokenIds.length > 0) notes.push(`repaired ${brokenIds.length} node(s)`);
+    if (switchedCorners > 0) notes.push(`switched ${switchedCorners} corner(s) to Insertion`);
+    if (switchedPanels > 0) notes.push(`switched ${switchedPanels} Slot panel(s) to Flush`);
+    updatePickPill(`Auto-fixed: ${notes.join(', ')} (Undo available)`);
   }
 });
 
@@ -933,6 +970,45 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     syncAll();
   },
   
+  getSnapMm() {
+    return state.snapMm;
+  },
+
+  onExtrudeStatus(msg) {
+    if (msg) updatePickPill(msg);
+  },
+
+  onExtrudeRailToPanel({ edgeId, dirAxis, distance }) {
+    const ok = runEdit((draft) => {
+      const { panelId } = extrudeRailToPanel(draft, edgeId, {
+        dirAxis,
+        distance,
+        mount: state.preview.mount,
+      });
+      state.selectedRailIds = [];
+      return { selectedCellId: null, selectedPanelId: panelId };
+    });
+    if (ok) {
+      viewport.setSelectedRails([]);
+      updatePickPill(
+        `Extruded panel (${Math.abs(distance)} mm along ${dirAxis.toUpperCase()}) — drag cyan arrows on panel to extrude a 3D cell`
+      );
+    }
+  },
+
+  onExtrudePanelToCell({ panelId, distance }) {
+    const ok = runEdit((draft) => {
+      const { cell } = extrudePanelToCell(draft, panelId, { distance });
+      state.selectedRailIds = [];
+      return { selectedCellId: cell.id, selectedPanelId: null };
+    });
+    if (ok) {
+      viewport.setSelectedRails([]);
+      const added = getSelectedCell();
+      updatePickPill(`Extruded Cell ${added?.label || ''} (${Math.abs(distance)} mm depth)`);
+    }
+  },
+
   onPick(target, { index, total }) {
     contextMenu.close();
     state.error = '';
@@ -1289,6 +1365,14 @@ const sharedActions = {
 
   onPanelMountChange(panelId, mount) {
     runEdit((draft) => {
+      if (mount === 'slot') {
+        const panel = draft.panels.find((p) => p.id === panelId);
+        const jv = validateStructureAndJoints(draft);
+        const slotCheck = getPanelSlotBlockers(draft, panel, jv);
+        if (!slotCheck.allowed) {
+          throw new Error(`Cannot use Slot mount: ${slotCheck.reason}. Use Flush.`);
+        }
+      }
       setPanelMount(draft, panelId, mount);
     });
   },
@@ -1325,6 +1409,14 @@ const panelInspector = mountPanelInspector(document.querySelector('.viewport-wra
   },
   onSetMount(panelId, mount) {
     runEdit((draft) => {
+      if (mount === 'slot') {
+        const panel = draft.panels.find((p) => p.id === panelId);
+        const jv = validateStructureAndJoints(draft);
+        const slotCheck = getPanelSlotBlockers(draft, panel, jv);
+        if (!slotCheck.allowed) {
+          throw new Error(`Cannot use Slot mount: ${slotCheck.reason}. Use Flush.`);
+        }
+      }
       setPanelMount(draft, panelId, mount);
     });
   },
@@ -1562,12 +1654,13 @@ function updateValidationOverlays() {
       parts.push(`<strong>Unconnected rails</strong> at ${partialList.join(', ')}`);
     }
     floatingWarnText.innerHTML = `⚠ [${active.name}] ${parts.join(' · ')} — right-click a red <strong>!</strong> node to connect rails.`;
+    floatingWarnFixBtn.textContent = 'Auto-Fix Nodes';
     floatingWarnFixBtn.hidden = false;
     floatingWarnBanner.hidden = false;
-} else if (allWarnings.length > 0) {
+  } else if (allWarnings.length > 0) {
     const hasClashes = (validation.bracePanelCollisions?.length || 0) > 0;
     floatingWarnText.textContent = `⚠ [${active.name}] ${allWarnings[0]}`;
-    floatingWarnFixBtn.textContent = hasClashes ? 'Auto-Fix Clashes (→ Insertion)' : 'Auto-Fix Nodes';
+    floatingWarnFixBtn.textContent = hasClashes ? 'Auto-Fix Clashes' : 'Auto-Fix Nodes';
     floatingWarnFixBtn.hidden = !hasClashes;
     floatingWarnBanner.hidden = false;
   } else {
@@ -1605,18 +1698,26 @@ function doUndo() {
   syncAll();
   updatePickPill(`Undid last action (${state.history.length} left)`);
 }
-
 function syncUIOnly() {
   renderObjectBar();
   const vs = getViewState();
+  const overlayAllowed = state.selectedPanelId
+    ? canPanelUseOverlay(vs.topology, state.selectedPanelId)
+    : false;
+  const slotBlockedReason = state.selectedPanelId
+    ? state.validation?.slotBlockedById?.get(state.selectedPanelId) || ''
+    : '';
+
   sidebar.update(vs);
-  floatingHud.update(vs);
+  floatingHud.update({ ...vs, overlayAllowed, slotBlockedReason });
   panelInspector.update({
     topology: vs.topology,
     selectedPanelId: state.selectedPanelId,
     mergeableOverlays: state.selectedPanelId
       ? getMergeableOverlayPanels(vs.topology, state.selectedPanelId)
       : [],
+    overlayAllowed,
+    slotBlockedReason,
     validation: state.validation,
     slotDepth: state.slotDepth,
     clearance: state.clearance,
@@ -1639,7 +1740,7 @@ if (
   ) {
     state.selectedCellId = null;
   }
-  
+
   if (
     state.selectedPanelId &&
     !topology.panels.some((p) => p.id === state.selectedPanelId && p.enabled !== false)
@@ -1652,6 +1753,7 @@ if (
   const panelCheck = validatePanelsAndBraces(topology, state.validation, { clearance: state.clearance });
   state.validation.collidingPanelIds = panelCheck.collidingPanelIds;
   state.validation.bracePanelCollisions = panelCheck.bracePanelCollisions;
+  state.validation.slotBlockedById = panelCheck.slotBlockedById;
   state.validation.warnings = [...new Set([...(state.validation.warnings || []), ...panelCheck.warnings])];
   state.bom = generateBOM(topology, { slotDepth: state.slotDepth, clearance: state.clearance });
   state.bom.jointSummary = state.validation;

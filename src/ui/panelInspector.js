@@ -207,7 +207,7 @@ export function mountPanelInspector(
   });
 
   return {
-    update({ topology, selectedPanelId, mergeableOverlays = [], validation = null, slotDepth = 5, clearance = 1 }) {
+   update({ topology, selectedPanelId, mergeableOverlays = [], overlayAllowed = true, slotBlockedReason = '', validation = null, slotDepth = 5, clearance = 1 }) {
       const panel = selectedPanelId
         ? topology?.panels.find((p) => p.id === selectedPanelId && p.enabled !== false)
         : null;
@@ -222,7 +222,8 @@ export function mountPanelInspector(
       const overlayLayouts = resolveOverlayLayouts(topology, { clearance });
       const cut = calculatePanelCut(panel, { topology, profile: topology.profile, slotDepth, clearance, overlayLayouts });
       const maxSlot = getMaxSlotThickness(topology.profile);
-      const slotDisabled = cut.thickness > maxSlot + 0.01;
+      const slotReason = slotBlockedReason || (cut.thickness > maxSlot + 0.01 ? `max ${maxSlot}mm` : '');
+   const slotDisabled = Boolean(slotReason);
       const clashes = (validation?.bracePanelCollisions || []).filter((c) => c.panelId === panel.id);
 
       el.innerHTML = `
@@ -247,10 +248,12 @@ export function mountPanelInspector(
           <span>Mount</span>
           <select id="pi-mount">
             <option value="slot" ${panel.mount === 'slot' ? 'selected' : ''} ${slotDisabled ? 'disabled' : ''}>
-              Slot ${slotDisabled ? `(max ${maxSlot}mm)` : ''}
-            </option>
+           Slot ${slotDisabled ? `(${slotReason})` : ''}
+         </option>
             <option value="flush" ${panel.mount === 'flush' ? 'selected' : ''}>Flush (Inside)</option>
-            <option value="overlay" ${panel.mount === 'overlay' ? 'selected' : ''}>Overlay (Exterior)</option>
+           <option value="overlay" ${panel.mount === 'overlay' ? 'selected' : ''} ${!overlayAllowed ? 'disabled' : ''}>
+           Overlay ${overlayAllowed ? '(Exterior)' : '(Exterior only)'}
+         </option>
           </select>
         </div>
         ${mergeableOverlays.length > 0 ? `

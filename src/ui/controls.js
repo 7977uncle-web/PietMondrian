@@ -99,7 +99,7 @@ export function mountFloatingHud(container, callbacks) {
     if (activePanelId) callbacks.onTogglePanel(activePanelId, false);
   });
 
-  function update({ topology, bom, selectedCellId, selectedPanelId, mergeNeighbors, snapMm, showSplitGuide, error }) {
+ function update({ topology, bom, selectedCellId, selectedPanelId, mergeNeighbors, snapMm, showSplitGuide, error, overlayAllowed = true, slotBlockedReason = '' }) {
     const panel = selectedPanelId ? bom.panels.find((p) => p.id === selectedPanelId) : null;
     const cell = !panel && selectedCellId ? topology.cells.find((c) => c.id === selectedCellId) : null;
     activePanelId = panel ? panel.id : null;
@@ -109,13 +109,45 @@ export function mountFloatingHud(container, callbacks) {
     container.style.display = showCard ? '' : 'none';
 
     if (panel) {
-      el.cellView.hidden = true;
-      el.panelView.hidden = false;
-      container.classList.add('sheet-mode');
-      el.panelTitle.textContent = `Panel ${panel.label}`;
-      el.panelMeta.innerHTML = `clear ${panel.clearOpening}<br/>cut <strong>${panel.cutSize}</strong> · ${panel.installStage}`;
-      el.panelMount.value = panel.mount;
-    } else if (cell) {
+   el.cellView.hidden = true;
+   el.panelView.hidden = false;
+   container.classList.add('sheet-mode');
+   el.panelTitle.textContent = `Panel ${panel.label}`;
+
+   const topoPanel = topology?.panels?.find((p) => p.id === panel.id);
+   const clearText =
+     typeof panel.clearOpening === 'string'
+       ? panel.clearOpening
+       : topoPanel?.clearOpening
+         ? `${topoPanel.clearOpening.u} × ${topoPanel.clearOpening.v} mm`
+         : '';
+   const cutText =
+     panel.cutSize ||
+     (panel.cutU != null && panel.cutV != null
+       ? `${panel.cutU} × ${panel.cutV} × ${panel.thickness ?? ''} mm`
+       : '');
+   const stageText = panel.installStage ? ` · ${panel.installStage}` : '';
+   el.panelMeta.innerHTML = `${clearText ? `clear ${clearText}<br/>` : ''}${cutText ? `cut <strong>${cutText}</strong>` : ''}${stageText}`;
+
+   const slotOpt = el.panelMount.querySelector('option[value="slot"]');
+   if (slotOpt) {
+     if (!slotOpt.dataset.baseLabel) slotOpt.dataset.baseLabel = slotOpt.textContent;
+     slotOpt.disabled = Boolean(slotBlockedReason);
+     slotOpt.textContent = slotBlockedReason
+       ? `Slot (${slotBlockedReason})`
+       : slotOpt.dataset.baseLabel;
+   }
+   const overlayOpt = el.panelMount.querySelector('option[value="overlay"]');
+   if (overlayOpt) {
+     if (!overlayOpt.dataset.baseLabel) overlayOpt.dataset.baseLabel = overlayOpt.textContent;
+     overlayOpt.disabled = !overlayAllowed;
+     overlayOpt.textContent = overlayAllowed
+       ? overlayOpt.dataset.baseLabel
+       : 'Overlay (Exterior only)';
+   }
+
+   el.panelMount.value = panel.mount;
+ } else if (cell) {
       el.cellView.hidden = false;
       el.panelView.hidden = true;
       container.classList.remove('sheet-mode');

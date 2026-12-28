@@ -130,6 +130,10 @@ export function mountViewport3D(
     onDragRailsEnd,
     onDoubleClickBackground,
     onDoubleClickNode,
+    getSnapMm,
+    onExtrudeStatus,
+    onExtrudeRailToPanel,
+    onExtrudePanelToCell,
   } = {}
 ) {
   const scene = new THREE.Scene();
@@ -243,12 +247,47 @@ export function mountViewport3D(
   const cellHighlightGroup = new THREE.Group();
   const labelGroup = new THREE.Group();
   const dimLabelGroup = new THREE.Group();
+  const extrudeGizmoGroup = new THREE.Group();
+  const extrudePreviewGroup = new THREE.Group();
+
+  let extrudeGizmoHitMeshes = [];
+  let activeExtrudePayload = null;
+
+  const extrudeHandleMat = new THREE.MeshBasicMaterial({
+    color: 0x06b6d4,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const extrudePreviewValidMat = new THREE.MeshBasicMaterial({
+    color: 0x06b6d4,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const extrudePreviewInvalidMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const extrudeWireValidMat = new THREE.LineBasicMaterial({ color: 0x22d3ee });
+  const extrudeWireInvalidMat = new THREE.LineBasicMaterial({ color: 0xf87171 });
+  const extrudeGhostRailMat = new THREE.MeshBasicMaterial({
+    color: 0x67e8f9,
+    transparent: true,
+    opacity: 0.5,
+    depthWrite: false,
+  });
 
   splitGuideGroup.visible = false;
   activeRoot.add(
     extrusionGroup, panelGroup, cellHitGroup, selectionGroup,
     handleGroup, objectGizmoGroup, splitGuideGroup, faceHighlightGroup,
-    cellHighlightGroup, labelGroup, railGizmoGroup, dimLabelGroup
+    cellHighlightGroup, labelGroup, railGizmoGroup, dimLabelGroup,
+    extrudeGizmoGroup, extrudePreviewGroup
   );
 
   // Inactive objects & world-space snap markers
@@ -496,6 +535,250 @@ export function mountViewport3D(
       railGizmoHitMeshes.push(hitMesh);
       railGizmoVisuals.set(def.axis, { shaft, cone });
     }
+  }
+
+
+  function rebuildExtrudeGizmo() {
+    
+    clearGroup(extrudeGizmoGroup);
+    extrudeGizmoHitMeshes = [];
+
+    if (!lastTopology || lastMoveMode || snapSession || drawSession || railDrawSession || dragState) {
+      return;
+    }
+
+    const p = lastTopology.profile || 20;
+    const up = new THREE.Vector3(0, 1, 0);
+
+    // Mode A: 1 Rail selected → 4 perpendicular cyan extrude paddles (Rail → Panel)
+    if (selectedRailIds.length === 1) {
+      const edge = lastTopology.edges.find((e) => e.id === selectedRailIds[0]);
+      if (!edge) return;
+      const nodeMap = new Map(lastTopology.nodes.map((n) => [n.id, n]));
+      const a = nodeMap.get(edge.from);
+      const b = nodeMap.get(edge.to);
+      if (!a || !b) return;
+
+      const railAxis = edge.axis;
+      const perpAxes = ['x', 'y', 'z'].filter((k) => k !== railAxis);
+      const r0 = Math.min(a[railAxis], b[railAxis]);
+      const r1 = Math.max(a[railAxis], b[railAxis]);
+
+      // Offset along the rail away from the center RGB move hub
+      const alongOffset = Math.min((r1 - r0) * 0.25, Math.max(48, p * 2.4));
+      const basePos = new THREE.Vector3(
+        (a.x + b.x) / 2,
+        (a.y + b.y) / 2,
+        (a.z + b.z) / 2
+      );
+      basePos[railAxis] -= alongOffset;
+
+      const radialStart = p * 0.85;
+      const stemLen = Math.max(20, p * 1.1);
+      const tipLen = Math.max(16, p * 0.85);
+      const paddleW = Math.max(18, p * 0.95);
+      const paddleThick = Math.max(5, p * 0.26);
+
+      for (const dirAxis of perpAxes) {
+        for (const sign of [1, -1]) {
+          const dirVec = new THREE.Vector3(
+            dirAxis === 'x' ? sign : 0,
+            dirAxis === 'y' ? sign : 0,
+            dirAxis === 'z' ? sign : 0
+          );
+
+          const group = new THREE.Group();
+          group.position.copy(basePos);
+          group.quaternion.setFromUnitVectors(up, dirVec);
+
+          const tab = new THREE.Mesh(
+            new THREE.BoxGeometry(paddleW, stemLen, paddleThick),
+            extrudeHandleMat
+          );
+          tab.position.y = radialStart + stemLen / 2;
+          tab.renderOrder = 32;
+
+          const tip = new THREE.Mesh(
+            new THREE.ConeGeometry(paddleW * 0.55, tipLen, 4),
+            extrudeHandleMat
+          );
+          tip.position.y = radialStart + stemLen + tipLen / 2;
+          tip.rotation.y = Math.PI / 4;
+          tip.renderOrder = 32;
+
+          const totalLen = stemLen + tipLen;
+          const hitMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(paddleW * 0.85, paddleW * 0.85, totalLen + 14, 10),
+            invisibleHitMat
+          );
+          hitMesh.position.y = radialStart + totalLen / 2;
+          hitMesh.userData = {
+            kind: 'extrude-rail',
+            edgeId: edge.id,
+            railAxis,
+            dirAxis,
+            sign,
+          };
+
+          group.add(tab, tip, hitMesh);
+          extrudeGizmoGroup.add(group);
+          extrudeGizmoHitMeshes.push(hitMesh);
+        }
+      }
+      return;
+    }
+
+    // Mode B: 1 Panel selected → 2 push/pull normal arrows (Panel → Cell)
+    if (lastSelPanelId && selectedRailIds.length === 0) {
+      const panel = lastTopology.panels.find((pn) => pn.id === lastSelPanelId && pn.enabled !== false);
+      if (!panel) return;
+
+      const { cx, cy, cz, dims } = computePanelBox(panel, lastTopology, lastOpts);
+      const axisIdx = panel.axis === 'x' ? 0 : panel.axis === 'y' ? 1 : 2;
+      const halfThick = (dims[axisIdx] || 6) / 2;
+      const startOff = halfThick + 10;
+      const shaftLen = Math.max(34, p * 1.8);
+      const coneLen = Math.max(20, p * 1.05);
+      const shaftR = Math.max(4.5, p * 0.24);
+      const coneR = Math.max(11, p * 0.58);
+
+      for (const sign of [1, -1]) {
+        const dirVec = new THREE.Vector3(
+          panel.axis === 'x' ? sign : 0,
+          panel.axis === 'y' ? sign : 0,
+          panel.axis === 'z' ? sign : 0
+        );
+
+        const arrow = new THREE.Group();
+        arrow.position.set(cx, cy, cz);
+        arrow.quaternion.setFromUnitVectors(up, dirVec);
+
+        const shaft = new THREE.Mesh(
+          new THREE.CylinderGeometry(shaftR, shaftR, shaftLen, 12),
+          extrudeHandleMat
+        );
+        shaft.position.y = startOff + shaftLen / 2;
+        shaft.renderOrder = 32;
+
+        const cone = new THREE.Mesh(
+          new THREE.ConeGeometry(coneR, coneLen, 16),
+          extrudeHandleMat
+        );
+        cone.position.y = startOff + shaftLen + coneLen / 2;
+        cone.renderOrder = 32;
+
+        const totalLen = shaftLen + coneLen;
+        const hitMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(coneR * 1.5, coneR * 1.5, totalLen + 14, 12),
+          invisibleHitMat
+        );
+        hitMesh.position.y = startOff + totalLen / 2;
+        hitMesh.userData = {
+          kind: 'extrude-panel',
+          panelId: panel.id,
+          axis: panel.axis,
+          sign,
+        };
+
+        arrow.add(shaft, cone, hitMesh);
+        extrudeGizmoGroup.add(arrow);
+        extrudeGizmoHitMeshes.push(hitMesh);
+      }
+    }
+  }
+
+  function renderRailExtrudePreview(payload, distance) {
+    clearGroup(extrudePreviewGroup);
+    if (!payload) return;
+
+    const { railAxis, dirAxis, normalAxis, r0, r1, dStart, normalCoord, profile: p } = payload;
+    const absDist = Math.abs(distance);
+    const valid = absDist >= p * 2;
+    if (absDist < 1) return;
+
+    const dEnd = dStart + distance;
+    const d0 = Math.min(dStart, dEnd);
+    const d1 = Math.max(dStart, dEnd);
+    const spanR = Math.max(4, r1 - r0);
+    const spanD = Math.max(4, d1 - d0);
+
+    const dims = [6, 6, 6];
+    const axisIdx = { x: 0, y: 1, z: 2 };
+    dims[axisIdx[railAxis]] = Math.max(4, spanR - p);
+    dims[axisIdx[dirAxis]] = Math.max(4, spanD - p);
+
+    const center = { x: 0, y: 0, z: 0 };
+    center[railAxis] = (r0 + r1) / 2;
+    center[dirAxis] = (d0 + d1) / 2;
+    center[normalAxis] = normalCoord;
+
+    const sheetGeo = new THREE.BoxGeometry(...dims);
+    const sheetMesh = new THREE.Mesh(
+      sheetGeo,
+      valid ? extrudePreviewValidMat : extrudePreviewInvalidMat
+    );
+    sheetMesh.position.set(center.x, center.y, center.z);
+    sheetMesh.add(
+      new THREE.LineSegments(
+        new THREE.EdgesGeometry(sheetGeo),
+        valid ? extrudeWireValidMat : extrudeWireInvalidMat
+      )
+    );
+    extrudePreviewGroup.add(sheetMesh);
+
+    // 3 ghost perimeter rails (opposite rail + 2 perpendicular side rails)
+    const addGhostBar = (barAxis, posMap, len) => {
+      const bDims = [p, p, p];
+      bDims[axisIdx[barAxis]] = Math.max(p, len);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(...bDims), extrudeGhostRailMat);
+      bar.position.set(posMap.x, posMap.y, posMap.z);
+      extrudePreviewGroup.add(bar);
+    };
+
+    const oppPos = { [railAxis]: (r0 + r1) / 2, [dirAxis]: dEnd, [normalAxis]: normalCoord };
+    addGhostBar(railAxis, oppPos, spanR + p);
+
+    const side1Pos = { [railAxis]: r0, [dirAxis]: (d0 + d1) / 2, [normalAxis]: normalCoord };
+    const side2Pos = { [railAxis]: r1, [dirAxis]: (d0 + d1) / 2, [normalAxis]: normalCoord };
+    addGhostBar(dirAxis, side1Pos, spanD + p);
+    addGhostBar(dirAxis, side2Pos, spanD + p);
+  }
+
+  function renderPanelExtrudePreview(payload, distance) {
+    clearGroup(extrudePreviewGroup);
+    if (!payload) return;
+
+    const { axis, coord, bounds, profile: p } = payload;
+    const absDist = Math.abs(distance);
+    const valid = absDist >= p * 2;
+    if (absDist < 1) return;
+
+    const b = {
+      ...bounds,
+      [`${axis}0`]: Math.min(coord, coord + distance),
+      [`${axis}1`]: Math.max(coord, coord + distance),
+    };
+
+    const sx = Math.max(4, b.x1 - b.x0);
+    const sy = Math.max(4, b.y1 - b.y0);
+    const sz = Math.max(4, b.z1 - b.z0);
+    const cx = (b.x0 + b.x1) / 2;
+    const cy = (b.y0 + b.y1) / 2;
+    const cz = (b.z0 + b.z1) / 2;
+
+    const boxGeo = new THREE.BoxGeometry(sx, sy, sz);
+    const boxMesh = new THREE.Mesh(
+      boxGeo,
+      valid ? extrudePreviewValidMat : extrudePreviewInvalidMat
+    );
+    boxMesh.position.set(cx, cy, cz);
+    boxMesh.add(
+      new THREE.LineSegments(
+        new THREE.EdgesGeometry(boxGeo),
+        valid ? extrudeWireValidMat : extrudeWireInvalidMat
+      )
+    );
+    extrudePreviewGroup.add(boxMesh);
   }
 
   function rebuildObjectGizmo(topology, show) {
@@ -877,6 +1160,7 @@ export function mountViewport3D(
 
     rebuildObjectGizmo(topology, lastMoveMode && !snapSession && !drawSession && !railDrawSession);
     rebuildLabels(topology, selectedCellId, selectedPanelId);
+    rebuildExtrudeGizmo();
   }
 
   function renderModel(
@@ -1326,6 +1610,74 @@ export function mountViewport3D(
       }
     }
 
+// 1.4 CAD Extrude Handles (Rail → Panel & Panel → Cell)
+  if (extrudeGizmoHitMeshes.length > 0 && lastTopology) {
+    const exHits = raycaster.intersectObjects(extrudeGizmoHitMeshes, false);
+    if (exHits.length > 0) {
+      const hit = exHits[0];
+      const u = hit.object.userData;
+      const p = lastTopology.profile || 20;
+
+      if (u.kind === 'extrude-rail') {
+        const edge = lastTopology.edges.find((e) => e.id === u.edgeId);
+        const a = edge && lastTopology.nodes.find((n) => n.id === edge.from);
+        const b = edge && lastTopology.nodes.find((n) => n.id === edge.to);
+        if (edge && a && b) {
+          const normalAxis = ['x', 'y', 'z'].find((k) => k !== u.railAxis && k !== u.dirAxis);
+          buildAxisDragPlane(u.dirAxis, hit.point);
+          dragState = {
+            type: 'extrude-rail',
+            axis: u.dirAxis,
+            startHitAxisVal: hit.point[u.dirAxis],
+          };
+          activeExtrudePayload = {
+            kind: 'extrude-rail',
+            edgeId: edge.id,
+            railAxis: u.railAxis,
+            dirAxis: u.dirAxis,
+            normalAxis,
+            r0: Math.min(a[u.railAxis], b[u.railAxis]),
+            r1: Math.max(a[u.railAxis], b[u.railAxis]),
+            dStart: a[u.dirAxis],
+            normalCoord: a[normalAxis],
+            profile: p,
+            distance: 0,
+            valid: false,
+          };
+          controls.enabled = false;
+          renderer.domElement.style.cursor = 'grabbing';
+          rebuildExtrudeGizmo();
+          return;
+        }
+      } else if (u.kind === 'extrude-panel') {
+        const panel = lastTopology.panels.find((pn) => pn.id === u.panelId);
+        if (panel) {
+          buildAxisDragPlane(u.axis, hit.point);
+          dragState = {
+            type: 'extrude-panel',
+            axis: u.axis,
+            startHitAxisVal: hit.point[u.axis],
+          };
+          activeExtrudePayload = {
+            kind: 'extrude-panel',
+            panelId: panel.id,
+            axis: panel.axis,
+            coord: panel.coord,
+            bounds: { ...panel.bounds },
+            profile: p,
+            distance: 0,
+            valid: false,
+          };
+          controls.enabled = false;
+          renderer.domElement.style.cursor = 'grabbing';
+          rebuildExtrudeGizmo();
+          return;
+        }
+      }
+    }
+  }
+
+
     // 1.5 Rail 3D Move Gizmo arrows
   if (railGizmoHitMeshes.length > 0 && onDragRails) {
     const rgHits = raycaster.intersectObjects(railGizmoHitMeshes, false);
@@ -1450,7 +1802,27 @@ export function mountViewport3D(
         axis: dragState.axis,
         delta,
       });
-        } else if (dragState.type === 'handle') {
+    } else if (dragState.type === 'extrude-rail' && activeExtrudePayload) {
+      const step = Math.max(1, Number(getSnapMm?.()) || 1);
+      const snapped = Math.round(delta / step) * step;
+      const p = activeExtrudePayload.profile || 20;
+      activeExtrudePayload.distance = snapped;
+      activeExtrudePayload.valid = Math.abs(snapped) >= p * 2;
+      renderRailExtrudePreview(activeExtrudePayload, snapped);
+      onExtrudeStatus?.(
+        `Extrude Panel [${activeExtrudePayload.dirAxis.toUpperCase()}]: ${snapped >= 0 ? '+' : ''}${snapped} mm${activeExtrudePayload.valid ? ' — release to create' : ` (min ${p * 2} mm)`}`
+      );
+    } else if (dragState.type === 'extrude-panel' && activeExtrudePayload) {
+      const step = Math.max(1, Number(getSnapMm?.()) || 1);
+      const snapped = Math.round(delta / step) * step;
+      const p = activeExtrudePayload.profile || 20;
+      activeExtrudePayload.distance = snapped;
+      activeExtrudePayload.valid = Math.abs(snapped) >= p * 2;
+      renderPanelExtrudePreview(activeExtrudePayload, snapped);
+      onExtrudeStatus?.(
+        `Extrude Cell [${activeExtrudePayload.axis.toUpperCase()}]: ${snapped >= 0 ? '+' : ''}${snapped} mm${activeExtrudePayload.valid ? ' — release to create' : ` (min ${p * 2} mm)`}`
+      );
+    } else if (dragState.type === 'handle') {
           onDragCellFace?.({
             cellId: dragState.cellId,
             axis: dragState.axis,
@@ -1699,6 +2071,30 @@ setHoveredRailGizmo(null);
       if (dragType === 'handle') onDragCellFaceEnd?.();
       else if (dragType === 'obj-move') onMoveObjectEnd?.();
       else if (dragType === 'rail-move') onDragRailsEnd?.();
+      else if (dragType === 'extrude-rail') {
+   const payload = activeExtrudePayload;
+   activeExtrudePayload = null;
+   clearGroup(extrudePreviewGroup);
+   if (payload?.valid) {
+     onExtrudeRailToPanel?.({
+       edgeId: payload.edgeId,
+       dirAxis: payload.dirAxis,
+       distance: payload.distance,
+     });
+   }
+   rebuildExtrudeGizmo();
+ } else if (dragType === 'extrude-panel') {
+   const payload = activeExtrudePayload;
+   activeExtrudePayload = null;
+   clearGroup(extrudePreviewGroup);
+   if (payload?.valid) {
+     onExtrudePanelToCell?.({
+       panelId: payload.panelId,
+       distance: payload.distance,
+     });
+   }
+   rebuildExtrudeGizmo();
+ }
       return;
     }
 
@@ -1961,6 +2357,7 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
       selectedRailMidpoint = count > 0 ? sum.divideScalar(count) : null;
       if (!selectedRailMidpoint) onRailAnchorScreen?.({ visible: false });
       rebuildRailGizmo();
+      rebuildExtrudeGizmo();
     },
 
 previewRailDrawLength(lengthMm) {

@@ -364,13 +364,59 @@ function pickOuterPlateSide(normalAxis, node, dirs, bounds) {
   return node[normalAxis] >= mid ? 1 : -1;
 }
 
+
+export function getPanelSlotBlockers(topology, panel, jointValidation) {
+  if (!topology || !panel) return { allowed: false, reason: 'no panel', blockers: [] };
+
+  const mat = getPanelMaterial(panel);
+  const maxSlot = getMaxSlotThickness(topology.profile);
+  if (mat.thickness > maxSlot + EPS) {
+    return { allowed: false, reason: `max ${maxSlot}mm`, blockers: [] };
+  }
+
+  const blockers = [];
+  if (jointValidation?.joints?.length) {
+    const [u, v] = panelUVAxes(panel.axis);
+    const panelPlane = [u, v].sort().join('');
+    const b = panel.bounds;
+
+    for (const jt of jointValidation.joints) {
+      const node = jt.node;
+      if (Math.abs(node[panel.axis] - panel.coord) > EPS) continue;
+      if (node[u] < b[`${u}0`] - EPS || node[u] > b[`${u}1`] + EPS) continue;
+      if (node[v] < b[`${v}0`] - EPS || node[v] > b[`${v}1`] + EPS) continue;
+
+      for (const pr of jt.pairs || []) {
+        if ((pr.type !== 'inner_brace' && pr.type !== 'insertion') || pr.plane !== panelPlane) continue;
+        const insidePanel = [pr.d1, pr.d2].every((d) => {
+          const probe = node[d.axis] + d.sign * 1;
+          return probe >= b[`${d.axis}0`] - EPS && probe <= b[`${d.axis}1`] + EPS;
+        });
+        if (insidePanel) {
+          blockers.push({
+            nodeId: jt.nodeId,
+            pairKey: pr.key,
+            type: pr.type,
+            label: pr.label,
+          });
+        }
+      }
+    }
+  }
+
+  if (blockers.length > 0) {
+    return { allowed: false, reason: 'inner/insertion brace', blockers };
+  }
+  return { allowed: true, reason: '', blockers: [] };
+}
 export function validatePanelsAndBraces(topology, jointValidation, { clearance = 1 } = {}) {
   const warnings = [];
   const collidingPanelIds = new Set();
   const bracePanelCollisions = [];
+  const slotBlockedById = new Map();
 
   if (!topology?.panels?.length) {
-    return { warnings, collidingPanelIds, bracePanelCollisions };
+    return { warnings, collidingPanelIds, bracePanelCollisions, slotBlockedById };
   }
 
   const maxSlot = getMaxSlotThickness(topology.profile);
@@ -380,6 +426,11 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
     if (panel.enabled === false) continue;
     const mat = getPanelMaterial(panel);
     const pLabel = panel.label || panel.id;
+
+    const slotCheck = getPanelSlotBlockers(topology, panel, jointValidation);
+    if (!slotCheck.allowed) {
+      slotBlockedById.set(panel.id, slotCheck.reason);
+    }
 
     if (panel.mount === 'slot' && mat.thickness > maxSlot + EPS) {
       collidingPanelIds.add(panel.id);
@@ -412,7 +463,8 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
 
       if (panel.mount === 'slot' || panel.mount === 'flush') {
         for (const pr of jt.pairs || []) {
-          if (pr.type !== 'inner_brace' || pr.plane !== panelPlane) continue;
+          const blocksSlot = panel.mount === 'slot' && pr.type === 'insertion';
+          if ((pr.type !== 'inner_brace' && !blocksSlot) || pr.plane !== panelPlane) continue;
           const insidePanel = [pr.d1, pr.d2].every((d) => {
             const probe = node[d.axis] + d.sign * 1;
             return probe >= b[`${d.axis}0`] - EPS && probe <= b[`${d.axis}1`] + EPS;
@@ -420,12 +472,14 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
           if (insidePanel) {
             collidingPanelIds.add(panel.id);
             bracePanelCollisions.push({
-              kind: 'inner_brace_panel',
+              kind: blocksSlot ? 'insertion_slot_panel' : 'inner_brace_panel',
               panelId: panel.id,
               panelLabel: pLabel,
               nodeId: jt.nodeId,
               pairKey: pr.key,
-              detail: `Inner brace at ${jt.nodeId} (${pr.label}) blocks Panel ${pLabel} (${panel.mount})`,
+              detail: blocksSlot
+                ? `Insertion connector at ${jt.nodeId} (${pr.label}) blocks Slot Panel ${pLabel} — switch to Flush`
+                : `Inner brace at ${jt.nodeId} (${pr.label}) blocks Panel ${pLabel} (${panel.mount})`,
             });
           }
         }
@@ -464,14 +518,22 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
 
   if (bracePanelCollisions.length > 0) {
     const byPanel = new Map();
+    const slotInsertionPanels = new Set();
     for (const c of bracePanelCollisions) {
       if (!byPanel.has(c.panelLabel)) byPanel.set(c.panelLabel, new Set());
       byPanel.get(c.panelLabel).add(c.nodeId);
+      if (c.kind === 'insertion_slot_panel') slotInsertionPanels.add(c.panelLabel);
     }
     for (const [label, nodes] of byPanel.entries()) {
-      warnings.push(
-        `Brace-Panel clash on Panel ${label} at ${[...nodes].join(', ')} — switch those corners to Insertion (Hidden).`
-      );
+      if (slotInsertionPanels.has(label)) {
+        warnings.push(
+          `Slot clash on Panel ${label} at ${[...nodes].join(', ')} — inner/insertion brace blocks the T-slot. Switch Panel ${label} to Flush.`
+        );
+      } else {
+        warnings.push(
+          `Brace-Panel clash on Panel ${label} at ${[...nodes].join(', ')} — switch corners to Insertion (with Flush) or Outer Brace.`
+        );
+      }
     }
   }
 
@@ -479,5 +541,6 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
     warnings: [...new Set(warnings)],
     collidingPanelIds,
     bracePanelCollisions,
+    slotBlockedById,
   };
 }
