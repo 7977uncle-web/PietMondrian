@@ -2324,6 +2324,40 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
       if (cutMarker) cutPreviewGroup.add(cutMarker);
     }
   }
+  function previewNodeOnRail(edgeId, offsetMm) {
+    clearRailCutPreview();
+    if (!edgeId || !lastTopology?.edges?.length) return;
+    const edge = lastTopology.edges.find((e) => e.id === edgeId);
+    if (!edge) return;
+    const a = lastTopology.nodes.find((n) => n.id === edge.from);
+    const b = lastTopology.nodes.find((n) => n.id === edge.to);
+    if (!a || !b) return;
+
+    const ax = edge.axis;
+    const loVal = Math.min(a[ax], b[ax]);
+    const hiVal = Math.max(a[ax], b[ax]);
+    const fullLen = hiVal - loVal;
+    const offset = Number(offsetMm);
+    if (!Number.isFinite(offset) || offset < 5 || offset > fullLen - 5) return;
+
+    const prof = lastTopology.profile;
+    const size = typeof prof === 'number' ? prof : prof?.size || prof?.width || 20;
+    const posVal = loVal + offset;
+
+    cutPreviewGroup.position.copy(activeRoot.position);
+
+    // Highlight measured span from -Axis to the new node
+    const spanMesh = makeAxisBox(edge, a, b, loVal, posVal, size, 4, 0x38bdf8, 0.35, 20);
+    if (spanMesh) cutPreviewGroup.add(spanMesh);
+
+    // Bright cyan collar + white center line at the exact node position
+    const collar = makeAxisBox(edge, a, b, posVal - 3, posVal + 3, size, 14, 0x38bdf8, 0.9, 21);
+    if (collar) cutPreviewGroup.add(collar);
+
+    const core = makeAxisBox(edge, a, b, posVal - 1.5, posVal + 1.5, size, 16, 0xffffff, 0.98, 22);
+    if (core) cutPreviewGroup.add(core);
+  }
+  
   return {
     renderModel,
     updateGuide,
@@ -2341,6 +2375,7 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
     resetCamera,
     previewRailCut,        // <-- ADD
     clearRailCutPreview,   // <-- ADD
+    previewNodeOnRail,     // <-- ADD
     setSelectedRails(ids = []) {
       selectedRailIds = ids;
       const sum = new THREE.Vector3();

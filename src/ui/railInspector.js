@@ -108,6 +108,49 @@ function injectStyles() {
     .ri-cut-info.is-invalid { color: #fbbf24; justify-content: center; }
     .ri-keep-txt { color: #86efac; }
     .ri-drop-txt { color: #fca5a5; }
+    .ri-divider {
+      border-top: 1px solid #263042;
+      margin: 7px 0;
+    }
+    .ri-node-preview {
+      margin: 2px 0 7px;
+      padding: 5px 6px;
+      border-radius: 6px;
+      background: #0b1220;
+      border: 1px solid #263042;
+    }
+    .ri-node-track {
+      position: relative;
+      height: 8px;
+      border-radius: 4px;
+      background: #1e293b;
+      margin-bottom: 4px;
+    }
+    .ri-node-fill {
+      height: 100%;
+      border-radius: 4px 0 0 4px;
+      background: rgba(56, 189, 248, 0.45);
+      transition: width 80ms ease;
+    }
+    .ri-node-dot {
+      position: absolute;
+      top: 50%;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 2px solid #ffffff;
+      transform: translate(-50%, -50%);
+      transition: left 80ms ease;
+    }
+    .ri-node-info {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10px;
+      font-family: ui-monospace, Consolas, monospace;
+      color: #7dd3fc;
+    }
+    .ri-node-info.is-invalid { color: #fbbf24; justify-content: center; }
 
     /* 2D Floating Move Arrows hovering directly over the selected rail */
     .rail-float-arrows {
@@ -183,7 +226,7 @@ function injectStyles() {
 }
 export function mountRailInspector(
   parentEl,
-  { onSelectFullLine, onTrimRail, onMoveRails, onDeleteRails, onPreviewRailCut, onClose }
+ { onSelectFullLine, onTrimRail, onMoveRails, onDeleteRails, onAddNodeOnRail, onPreviewRailCut, onPreviewNodeOnRail, onClose }
 ) {
   injectStyles();
 
@@ -248,6 +291,41 @@ export function mountRailInspector(
     }
   }
 
+  function syncNodePreview(emit3D = false, overrideOffset = null) {
+    if (!stateSnap || stateSnap.edgeIds.length !== 1) return;
+    const input = el.querySelector('#ri-node-offset');
+    const fillEl = el.querySelector('.ri-node-fill');
+    const dotEl = el.querySelector('.ri-node-dot');
+    const infoEl = el.querySelector('.ri-node-info');
+    if (!input || !fillEl || !dotEl || !infoEl) return;
+
+    const { fullSpan, axis } = stateSnap;
+    const axUp = axis.toUpperCase();
+    const offset = overrideOffset !== null ? Number(overrideOffset) : Number(input.value);
+    const valid = Number.isFinite(offset) && offset >= 5 && offset <= fullSpan - 5;
+
+    if (!valid) {
+      fillEl.style.width = '0%';
+      dotEl.style.display = 'none';
+      infoEl.textContent = `Enter 5–${Math.max(5, Math.round((fullSpan - 5) * 10) / 10)} mm`;
+      infoEl.classList.add('is-invalid');
+      if (emit3D) onPreviewNodeOnRail?.(null);
+      return;
+    }
+
+    const pct = Math.max(0, Math.min(100, (offset / fullSpan) * 100));
+    const rem = Math.round((fullSpan - offset) * 10) / 10;
+    fillEl.style.width = `${pct}%`;
+    dotEl.style.display = '';
+    dotEl.style.left = `${pct}%`;
+    infoEl.classList.remove('is-invalid');
+    infoEl.innerHTML = `<span>−${axUp}: ${offset} mm</span><span>+${axUp}: ${rem} mm</span>`;
+
+    if (emit3D) {
+      onPreviewNodeOnRail?.(stateSnap.edgeIds[0], offset);
+    }
+  }
+
   el.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
     if (e.button !== 0 || !e.target.closest('.ri-head') || e.target.closest('button')) return;
@@ -278,11 +356,21 @@ export function mountRailInspector(
 
   window.addEventListener('pointerup', () => { drag = null; });
 
-  el.addEventListener('mouseover', (e) => {
+ el.addEventListener('mouseover', (e) => {
+    if (!stateSnap || stateSnap.edgeIds.length !== 1) return;
     const trimBtn = e.target.closest('[data-trim]');
-    if (!trimBtn || !stateSnap || stateSnap.edgeIds.length !== 1) return;
-    activeCutSide = trimBtn.dataset.trim;
-    syncCutPreview(true);
+    if (trimBtn) {
+      activeCutSide = trimBtn.dataset.trim;
+      syncCutPreview(true);
+      return;
+    }
+    if (e.target.closest('[data-node-mid]')) {
+      syncNodePreview(true, Math.round((stateSnap.fullSpan / 2) * 10) / 10);
+      return;
+    }
+    if (e.target.closest('[data-add-node]') || e.target.id === 'ri-node-offset') {
+      syncNodePreview(true);
+    }
   });
 
   el.addEventListener('focusin', (e) => {
@@ -293,17 +381,22 @@ export function mountRailInspector(
       syncCutPreview(true);
     } else if (e.target.id === 'ri-cut-len') {
       syncCutPreview(true);
+    } else if (e.target.id === 'ri-node-offset' || e.target.closest('[data-add-node]')) {
+      syncNodePreview(true);
     }
   });
 
   el.addEventListener('input', (e) => {
     if (e.target.id === 'ri-cut-len') {
       syncCutPreview(true);
+    } else if (e.target.id === 'ri-node-offset') {
+      syncNodePreview(true);
     }
   });
 
   el.addEventListener('mouseleave', () => {
     onPreviewRailCut?.(null);
+    syncNodePreview(false);
   });
 
   el.addEventListener('click', (e) => {
@@ -324,6 +417,20 @@ export function mountRailInspector(
       const len = Number(el.querySelector('#ri-cut-len')?.value);
       onPreviewRailCut?.(null);
       onTrimRail?.(stateSnap.edgeIds[0], len, trimBtn.dataset.trim);
+      return;
+    }
+    if (e.target.closest('[data-node-mid]')) {
+      const input = el.querySelector('#ri-node-offset');
+      if (input && stateSnap?.fullSpan) {
+        input.value = String(Math.round((stateSnap.fullSpan / 2) * 10) / 10);
+        syncNodePreview(true);
+      }
+      return;
+    }
+    if (e.target.closest('[data-add-node]')) {
+      const offset = Number(el.querySelector('#ri-node-offset')?.value);
+      onPreviewRailCut?.(null);
+      onAddNodeOnRail?.(stateSnap.edgeIds[0], offset);
       return;
     }
     const moveBtn = e.target.closest('[data-move-axis]');
@@ -412,6 +519,22 @@ export function mountRailInspector(
             <button type="button" class="ri-btn" data-trim="start">✂ Keep −${axUp}</button>
             <button type="button" class="ri-btn" data-trim="end">✂ Keep +${axUp}</button>
           </div>
+          <div class="ri-divider"></div>
+          <div class="ri-row">
+            <span>Add node (from −${axUp})</span>
+            <input id="ri-node-offset" type="number" min="5" max="${Math.max(5, Math.round((fullSpan - 5) * 10) / 10)}" step="${stepVal}" value="${Math.round((fullSpan / 2) * 10) / 10}" />
+          </div>
+          <div class="ri-node-preview">
+            <div class="ri-node-track">
+              <div class="ri-node-fill"></div>
+              <div class="ri-node-dot"></div>
+            </div>
+            <div class="ri-node-info"></div>
+          </div>
+          <div class="ri-btn-row">
+            <button type="button" class="ri-btn" data-node-mid="1">Mid (${Math.round((fullSpan / 2) * 10) / 10})</button>
+            <button type="button" class="ri-btn primary" data-add-node="1">+ Add Node</button>
+          </div>
         ` : ''}
         <div class="ri-row">
           <span>Move step (mm)</span>
@@ -435,6 +558,8 @@ export function mountRailInspector(
 
       el.hidden = false;
       syncCutPreview(false);
+      syncNodePreview(false);
+      
     },
     setScreenAnchor() {
       floatArrows.hidden = true;

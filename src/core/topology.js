@@ -244,6 +244,11 @@ function trimAndSyncBounds(topology) {
     shiftRailList(topology.customRails, dx, dy, dz);
     shiftRailList(topology.deletedRails, dx, dy, dz);
     shiftJointConnections(topology, dx, dy, dz);
+    for (const cn of topology.customNodes || []) {
+      cn.x = round2(cn.x + dx);
+      cn.y = round2(cn.y + dy);
+      cn.z = round2(cn.z + dz);
+    }
 
     maxX = round2(maxX + dx);
     maxY = round2(maxY + dy);
@@ -466,6 +471,26 @@ function rebuildEdgesFromCells(topology) {
     });
   }
 
+  if (topology.customNodes?.length) {
+    const keptCustomNodes = [];
+    for (const cn of topology.customNodes) {
+      const onRail = topology.edges.some((edge) => {
+        const nA = topology.nodes.find((n) => n.id === edge.from);
+        const nB = topology.nodes.find((n) => n.id === edge.to);
+        if (!nA || !nB) return false;
+        const ax = edge.axis;
+        const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== ax);
+        if (Math.abs(cn[uAx] - nA[uAx]) > EPS || Math.abs(cn[vAx] - nA[vAx]) > EPS) return false;
+        const lo = Math.min(nA[ax], nB[ax]);
+        const hi = Math.max(nA[ax], nB[ax]);
+        return cn[ax] >= lo - EPS && cn[ax] <= hi + EPS;
+      });
+      if (!onRail) continue;
+      keptCustomNodes.push(cn);
+      findOrCreateNode(topology, cn, 'T-joint');
+    }
+    topology.customNodes = keptCustomNodes;
+  }
   topology.warnings = detectRailCollisions(topology);
 }
 
@@ -1029,6 +1054,138 @@ function mergePanelsAcrossSeam(topology, sepAxis, seamVal) {
   }
 }
 
+function hasUnmovedCellEdge(topology, movedSet, rAxis, rUVal, rVVal, segLo, segHi) {
+  const [rU, rV] = ['x', 'y', 'z'].filter((k) => k !== rAxis);
+  for (const c of topology.cells) {
+    if (movedSet.has(c)) continue;
+    const b = c.bounds;
+    const matchU = Math.abs(b[`${rU}0`] - rUVal) < EPS || Math.abs(b[`${rU}1`] - rUVal) < EPS;
+    const matchV = Math.abs(b[`${rV}0`] - rVVal) < EPS || Math.abs(b[`${rV}1`] - rVVal) < EPS;
+    if (!matchU || !matchV) continue;
+    const overlap = Math.min(b[`${rAxis}1`], segHi) - Math.max(b[`${rAxis}0`], segLo);
+    if (overlap > EPS) return true;
+  }
+  return false;
+}
+
+function remapRailListForFaceMove(topology, list, { axis, u, v, oldVal, newVal, uMin, uMax, vMin, vMax, movedSet, keepIfUnmoved = false }) {
+  if (!list?.length) return list;
+  const next = [];
+
+  for (const r of list) {
+    // Case 1: Rail runs ALONG the moved axis (lengthwise stretch / shrink)
+    if (r.axis === axis) {
+      const inFootprint =
+        r.u >= uMin - EPS && r.u <= uMax + EPS &&
+        r.v >= vMin - EPS && r.v <= vMax + EPS;
+      if (!inFootprint) {
+        next.push(r);
+        continue;
+      }
+      let nextLo = r.lo;
+      let nextHi = r.hi;
+      if (Math.abs(r.lo - oldVal) < EPS) nextLo = newVal;
+      if (Math.abs(r.hi - oldVal) < EPS) nextHi = newVal;
+      if (nextHi > nextLo + EPS) {
+        next.push({ ...r, lo: round2(nextLo), hi: round2(nextHi) });
+      }
+      continue;
+    }
+
+    // Case 2: Rail lies ON the moved plane (sideways shift)
+    const [rU, rV] = ['x', 'y', 'z'].filter((k) => k !== r.axis);
+    const axisIsU = rU === axis;
+    const coordOnAxis = axisIsU ? r.u : r.v;
+    if (Math.abs(coordOnAxis - oldVal) >= EPS) {
+      next.push(r);
+      continue;
+    }
+
+    const otherAxis = axisIsU ? rV : rU;
+    const otherCoord = axisIsU ? r.v : r.u;
+    const otherMin = otherAxis === u ? uMin : vMin;
+    const otherMax = otherAxis === u ? uMax : vMax;
+    if (otherCoord < otherMin - EPS || otherCoord > otherMax + EPS) {
+      next.push(r);
+      continue;
+    }
+
+    const spanMin = r.axis === u ? uMin : vMin;
+    const spanMax = r.axis === u ? uMax : vMax;
+    const ovLo = round2(Math.max(r.lo, spanMin));
+    const ovHi = round2(Math.min(r.hi, spanMax));
+    if (ovHi <= ovLo + EPS) {
+      next.push(r);
+      continue;
+    }
+
+    // Keep any portion outside the moved footprint at the old plane
+    const rem = subtractIntervals([[r.lo, r.hi]], [[ovLo, ovHi]]);
+    for (const [s, e] of rem) {
+      next.push({ ...r, lo: round2(s), hi: round2(e) });
+    }
+
+    // Shift the overlapping portion to the new plane
+    next.push({
+      ...r,
+      u: axisIsU ? round2(newVal) : r.u,
+      v: axisIsU ? r.v : round2(newVal),
+      lo: ovLo,
+      hi: ovHi,
+    });
+
+    // If an unmoved neighbor cell still shares an edge at the old plane, preserve its cutout too
+    if (keepIfUnmoved && hasUnmovedCellEdge(topology, movedSet, r.axis, r.u, r.v, ovLo, ovHi)) {
+      next.push({ ...r, lo: ovLo, hi: ovHi });
+    }
+  }
+
+  return next;
+}
+
+export function addNodeOnRail(topology, edgeId, offsetFromStartMm) {
+  const edge = topology.edges.find((e) => e.id === edgeId);
+  if (!edge) throw new Error('Rail not found.');
+
+  const a = getNode(topology, edge.from);
+  const b = getNode(topology, edge.to);
+  if (!a || !b) throw new Error('Rail endpoints not found.');
+
+  const ax = edge.axis;
+  const lo = Math.min(a[ax], b[ax]);
+  const hi = Math.max(a[ax], b[ax]);
+  const span = round2(hi - lo);
+  const offset = round2(Number(offsetFromStartMm));
+
+  if (!Number.isFinite(offset) || offset < 5 || offset > span - 5) {
+    throw new Error(`Offset must be between 5 mm and ${round2(span - 5)} mm.`);
+  }
+
+  const pt = { x: round2(a.x), y: round2(a.y), z: round2(a.z) };
+  pt[ax] = round2(lo + offset);
+
+  const dup = topology.nodes.some(
+    (n) => Math.abs(n.x - pt.x) < 1 && Math.abs(n.y - pt.y) < 1 && Math.abs(n.z - pt.z) < 1
+  );
+  if (dup) {
+    throw new Error('A node already exists at that position on the rail.');
+  }
+
+  topology.customNodes = topology.customNodes || [];
+  topology._nextId.customNode = topology._nextId.customNode || 0;
+  topology.customNodes.push({
+    id: `cn${topology._nextId.customNode++}`,
+    x: pt.x,
+    y: pt.y,
+    z: pt.z,
+  });
+
+  syncEdgesAndPanels(topology);
+  return topology.nodes.find(
+    (n) => Math.abs(n.x - pt.x) < EPS && Math.abs(n.y - pt.y) < EPS && Math.abs(n.z - pt.z) < EPS
+  );
+}
+
 export function moveCellFace(topology, cellId, axis, side, targetCoord) {
   if (!['x', 'y', 'z'].includes(axis) || !['min', 'max'].includes(side)) {
     throw new Error(`Invalid face move (${axis}, ${side}).`);
@@ -1137,6 +1294,23 @@ export function moveCellFace(topology, cellId, axis, side, targetCoord) {
       if (changed) {
         panel.clearOpening = computeClearOpening(panel.axis, pb, p);
       }
+    }
+  }
+
+const movedSet = new Set(movedCells);
+  const moveCtx = { axis, u, v, oldVal, newVal, uMin, uMax, vMin, vMax, movedSet };
+  topology.deletedRails = remapRailListForFaceMove(topology, topology.deletedRails, {
+    ...moveCtx,
+    keepIfUnmoved: true,
+  });
+  topology.customRails = remapRailListForFaceMove(topology, topology.customRails, moveCtx);
+
+  for (const cn of topology.customNodes || []) {
+    const inFootprint =
+      cn[u] >= uMin - EPS && cn[u] <= uMax + EPS &&
+      cn[v] >= vMin - EPS && cn[v] <= vMax + EPS;
+    if (inFootprint && Math.abs(cn[axis] - oldVal) < EPS) {
+      cn[axis] = round2(newVal);
     }
   }
 

@@ -22,6 +22,7 @@ import {
   addCell,
   getCollinearRailRun,
   trimRail,
+  addNodeOnRail,
   moveRails,
   extrudeRailToPanel,
   extrudePanelToCell,
@@ -1545,12 +1546,29 @@ const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'
       updatePickPill(`Deleted ${edgeIds.length} rail(s)`);
     }
   },
+
+  onAddNodeOnRail(edgeId, offsetMm) {
+    viewport.clearRailCutPreview();
+    const ok = runEdit((draft) => {
+      addNodeOnRail(draft, edgeId, offsetMm);
+    });
+    if (ok) {
+      updatePickPill(`Added node at ${offsetMm} mm — right-click the blue dot to add a rail`);
+    }
+  },
   onPreviewRailCut(edgeId, newLength, keepSide) {
     if (!edgeId) {
       viewport.clearRailCutPreview();
       return;
     }
     viewport.previewRailCut(edgeId, newLength, keepSide);
+  },
+  onPreviewNodeOnRail(edgeId, offsetMm) {
+    if (!edgeId) {
+      viewport.clearRailCutPreview();
+      return;
+    }
+    viewport.previewNodeOnRail(edgeId, offsetMm);
   },
   onClose() {
     viewport.clearRailCutPreview();
