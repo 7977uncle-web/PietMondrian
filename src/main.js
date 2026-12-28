@@ -20,6 +20,9 @@ import {
   restoreRail,
   addCustomRail,
   addCell,
+  getCollinearRailRun,
+  trimRail,
+  moveRails,
 } from './core/topology.js';
 import { getCellFaceStates, addCellFacePanel, deleteCellFacePanel } from './core/cellSheets.js';
 import {
@@ -34,6 +37,9 @@ import { mountViewport3D } from './render/viewport3d.js';
 import { mountSidebar, mountFloatingHud } from './ui/controls.js';
 import { mountContextMenu } from './ui/contextMenu.js';
 import { mountEditor2D } from './ui/editor2d.js';
+import { validatePanelsAndBraces } from './core/panels.js';
+import { mountPanelInspector } from './ui/panelInspector.js';
+import { mountRailInspector, mountRailLengthPrompt } from './ui/railInspector.js';
 
 const extraStyle = document.createElement('style');
 extraStyle.textContent = `
@@ -274,6 +280,7 @@ const initialObj = {
 };
 
 const state = {
+  selectedRailIds: [],
   objects: [initialObj],
   nextObjNum: 2,
   activeObjectId: initialObj.id,
@@ -294,6 +301,10 @@ const state = {
 
 let dragSession = null;
 let moveSession = null;
+let railDragSession = null;
+let clipboard = null; // { kind: 'rails', specs: [...] } | { kind: 'object', name, topology }
+let railLengthBuffer = '';
+let isAddingRail = false;
 
 function getActiveObject() {
   return state.objects.find((o) => o.id === state.activeObjectId) || state.objects[0];
@@ -419,6 +430,9 @@ function renderObjectBar() {
       )
       .join('')}
     <span class="obj-sep"></span>
+    <button type="button" id="studio-undo-btn" class="obj-tool-btn" ${state.history.length === 0 ? 'disabled' : ''} title="Undo last edit (Ctrl+Z)">
+      ↶ Undo (${state.history.length})
+    </button>
     <button type="button" id="btn-move-obj" class="obj-tool-btn ${state.moveMode ? 'active' : ''}" title="Show X/Y/Z arrows to move active object (magnetically snaps to nearby nodes)">
       ✥ Move Object
     </button>
@@ -430,6 +444,10 @@ function renderObjectBar() {
 }
 
 objectBar.addEventListener('click', (e) => {
+  if (e.target.closest('#studio-undo-btn')) {
+    doUndo();
+    return;
+  }
   const delBtn = e.target.closest('[data-del-obj]');
   if (delBtn) {
     e.stopPropagation();
@@ -540,6 +558,80 @@ function computeMagneticMoveOffset(axis, startOffset, delta) {
   return { offset: proposed, snapInfo: null };
 }
 
+function getClipboardLabel() {
+  if (!clipboard) return '';
+  if (clipboard.kind === 'rails') return `${clipboard.specs.length} rail(s)`;
+  return clipboard.name || 'Frame';
+}
+
+function copyToClipboard(mode = 'auto') {
+  const topology = getActiveTopology();
+  const copyRails =
+    mode === 'rails' || (mode === 'auto' && state.selectedRailIds.length > 0);
+
+  if (copyRails && state.selectedRailIds.length > 0) {
+    const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+    const specs = topology.edges
+      .filter((edge) => state.selectedRailIds.includes(edge.id))
+      .map((edge) => {
+        const a = nodeMap.get(edge.from);
+        const b = nodeMap.get(edge.to);
+        const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== edge.axis);
+        return {
+          axis: edge.axis,
+          u: a[uAx],
+          v: a[vAx],
+          lo: Math.min(a[edge.axis], b[edge.axis]),
+          hi: Math.max(a[edge.axis], b[edge.axis]),
+          profile: edge.profile || topology.profile,
+        };
+      });
+    clipboard = { kind: 'rails', specs };
+    updatePickPill(`Copied ${specs.length} rail(s) — Ctrl+V or right-click → Paste`);
+  } else {
+    const active = getActiveObject();
+    clipboard = {
+      kind: 'object',
+      name: active.name,
+      topology: cloneTopology(active.topology),
+    };
+    updatePickPill(`Copied "${active.name}" — Ctrl+V or right-click → Paste`);
+  }
+}
+
+function pasteFromClipboard() {
+  if (!clipboard) return;
+  if (clipboard.kind === 'rails') {
+    const ok = runEdit((draft) => {
+      for (const sp of clipboard.specs) {
+        addCustomRail(draft, { ...sp, u: sp.u + 40 });
+      }
+    });
+    if (ok) updatePickPill(`Pasted ${clipboard.specs.length} rail(s) (+40 mm offset)`);
+  } else if (clipboard.kind === 'object') {
+    const baseSnap = snapshotScene();
+    const active = getActiveObject();
+    const newId = `obj_${Date.now()}`;
+    const newObj = {
+      id: newId,
+      name: `${clipboard.name} Copy`,
+      offset: {
+        x: (active.offset?.x || 0) + (active.topology.bounds?.width || 400) + 100,
+        y: active.offset?.y || 0,
+        z: active.offset?.z || 0,
+      },
+      topology: cloneTopology(clipboard.topology),
+    };
+    state.objects.push(newObj);
+    state.activeObjectId = newId;
+    state.selectedRailIds = [];
+    state.selectedPanelId = null;
+    pushHistory(baseSnap);
+    syncAll();
+    updatePickPill(`Pasted "${newObj.name}"`);
+  }
+}
+
 const contextMenu = mountContextMenu({
   onAddFace(cellId, faceKey, mount) {
     runEdit((draft) => {
@@ -614,20 +706,96 @@ const contextMenu = mountContextMenu({
   onHoverPair(pairInfo) {
     viewport.highlightPair(pairInfo ? getActiveTopology() : null, pairInfo);
   },
+  onCopy(mode) {
+    copyToClipboard(mode);
+  },
+  onPaste() {
+    pasteFromClipboard();
+  },
+  onUndo() {
+    doUndo();
+  },
+  onClearSelection() {
+    state.selectedRailIds = [];
+    state.selectedPanelId = null;
+    state.selectedCellId = null;
+    viewport.setSelectedRails([]);
+    syncAll();
+    updatePickPill('Unselected all');
+  },
+  onSelectFullRailLine(edgeId) {
+    state.selectedPanelId = null;
+    state.selectedRailIds = getCollinearRailRun(getActiveTopology(), edgeId);
+    viewport.setSelectedRails(state.selectedRailIds);
+    syncUIOnly();
+    updatePickPill(`Selected FULL rail run (${state.selectedRailIds.length} segments)`);
+  },
+  onTrimRail(edgeId, newLength, keepSide) {
+    const ok = runEdit((draft) => {
+      trimRail(draft, edgeId, newLength, keepSide);
+    });
+    if (ok) {
+      state.selectedRailIds = [];
+      viewport.setSelectedRails([]);
+      syncUIOnly();
+      updatePickPill(`Cut rail to ${newLength} mm`);
+    }
+  },
+
+  
+  onDeleteSelectedRails(edgeIds) {
+    const ok = runEdit((draft) => {
+      const nodeMap = new Map(draft.nodes.map((n) => [n.id, n]));
+      for (const id of edgeIds) {
+        const edge = draft.edges.find((e) => e.id === id);
+        if (!edge) continue;
+        const a = nodeMap.get(edge.from);
+        const b = nodeMap.get(edge.to);
+        if (!a || !b) continue;
+        const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== edge.axis);
+        deleteRail(draft, {
+          axis: edge.axis,
+          u: a[uAx],
+          v: a[vAx],
+          lo: Math.min(a[edge.axis], b[edge.axis]),
+          hi: Math.max(a[edge.axis], b[edge.axis]),
+          cutLength: edge.cutLength,
+        });
+      }
+    });
+    if (ok) {
+      state.selectedRailIds = [];
+      viewport.setSelectedRails([]);
+      syncUIOnly();
+      updatePickPill(`Deleted ${edgeIds.length} rail(s)`);
+    }
+  },
+
+  onPreviewRailCut(edgeId, newLength, keepSide) {
+    if (!edgeId) {
+      viewport.clearRailCutPreview();
+      return;
+    }
+    viewport.previewRailCut(edgeId, newLength, keepSide);
+  },
 });
 
 floatingWarnFixBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   const brokenIds = [...(state.validation?.unconnectedJointIds || [])];
-  if (brokenIds.length === 0) return;
+  const clashes = state.validation?.bracePanelCollisions || [];
+  if (brokenIds.length === 0 && clashes.length === 0) return;
   contextMenu.close();
   const ok = runEdit((draft) => {
     for (const nodeId of brokenIds) {
       setJointConnectionType(draft, nodeId, 'default');
     }
+    for (const c of clashes) {
+      setNodePairConnectionType(draft, c.nodeId, c.pairKey, 'insertion');
+    }
   });
   if (ok) {
-    updatePickPill(`Restored minimal joints on ${brokenIds.join(', ')} (Undo available)`);
+    updatePickPill('Auto-fixed node joints & switched clashing corners to Insertion (Undo available)');
   }
 });
 
@@ -636,6 +804,135 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     selectActiveObject(objectId);
   },
 
+
+  onPickRail(edgeId, isShift = false) {
+    contextMenu.close();
+    state.selectedPanelId = null;
+    if (isShift) {
+      // Shift+Click: toggle rail in multi-selection
+      if (state.selectedRailIds.includes(edgeId)) {
+        state.selectedRailIds = state.selectedRailIds.filter((id) => id !== edgeId);
+      } else {
+        state.selectedRailIds = [...state.selectedRailIds, edgeId];
+      }
+      updatePickPill(`Selected ${state.selectedRailIds.length} rail(s) — Ctrl+C to copy`);
+    } else if (state.selectedRailIds.length === 1 && state.selectedRailIds[0] === edgeId) {
+      state.selectedRailIds = getCollinearRailRun(getActiveTopology(), edgeId);
+      updatePickPill(`Selected FULL rail run (${state.selectedRailIds.length} segments)`);
+    } else {
+      state.selectedRailIds = [edgeId];
+      updatePickPill(`Selected Rail ${edgeId} — click again for full line, Shift+Click for multi`);
+    }
+    viewport.setSelectedRails(state.selectedRailIds);
+    syncUIOnly();
+  },
+
+  onPickPanel(panelId) {
+    sharedActions.onSelectPanel(panelId);
+  },
+  onSelectRailsBox(edgeIds) {
+    contextMenu.close();
+    if (edgeIds.length === 0) return;
+    state.selectedPanelId = null;
+    state.selectedRailIds = [...new Set([...state.selectedRailIds, ...edgeIds])];
+    viewport.setSelectedRails(state.selectedRailIds);
+    syncUIOnly();
+    updatePickPill(
+      `Selected ${state.selectedRailIds.length} rail(s) — Ctrl+C to copy, double-click background to clear`
+    );
+  },
+
+  onRightClickRail(edgeId, x, y) {
+    const topology = getActiveTopology();
+    const edge = topology.edges.find((e) => e.id === edgeId);
+    if (!edge) return;
+    if (!state.selectedRailIds.includes(edgeId)) {
+      state.selectedRailIds = [edgeId];
+    }
+    state.selectedPanelId = null;
+    viewport.setSelectedRails(state.selectedRailIds);
+    syncUIOnly();
+
+    const a = topology.nodes.find((n) => n.id === edge.from);
+    const b = topology.nodes.find((n) => n.id === edge.to);
+    const fallbackLen =
+      a && b ? Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) : 0;
+
+    contextMenu.openRail({
+      edgeId,
+      edgeIds: state.selectedRailIds,
+      axis: edge.axis,
+      lengthMm: edge.cutLength ?? Math.round(fallbackLen),
+      canPaste: Boolean(clipboard),
+      pasteLabel: getClipboardLabel(),
+      x,
+      y,
+    });
+  },
+
+  onDoubleClickBackground() {
+    contextMenu.close();
+    state.selectedRailIds = [];
+    state.selectedPanelId = null;
+    state.selectedCellId = null;
+    viewport.setSelectedRails([]);
+    syncAll();
+    updatePickPill('Unselected all');
+  },
+
+  onDoubleClickNode(nodeId) {
+    contextMenu.close();
+    const topology = getActiveTopology();
+    const node = topology.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    isAddingRail = true;
+    railLengthBuffer = '';
+    viewport.startAddRailDraw(node, { snapMm: state.snapMm, profile: topology.profile });
+    updatePickPill('Add Rail: move mouse for direction, then type length + Enter (or click)');
+  },
+  onRailAnchorScreen(pos) {
+    railInspector.setScreenAnchor(pos);
+  },
+  onDragRailsStart(edgeIds) {
+    contextMenu.close();
+    railDragSession = {
+      baseSnapshot: snapshotScene(),
+      baseTopology: cloneTopology(getActiveTopology()),
+      edgeIds: [...edgeIds],
+      lastDelta: 0,
+      changed: false,
+    };
+  },
+
+  onDragRails({ axis, delta }) {
+    if (!railDragSession) return;
+    const step = state.snapMm > 0 ? state.snapMm : 1;
+    const snapped = Math.round(delta / step) * step;
+    if (Math.abs(snapped - railDragSession.lastDelta) < 0.01) return;
+
+    const draft = cloneTopology(railDragSession.baseTopology);
+    try {
+      moveRails(draft, railDragSession.edgeIds, axis, snapped);
+      railDragSession.lastDelta = snapped;
+      railDragSession.changed = true;
+      getActiveObject().topology = draft;
+      state.error = '';
+      syncAll();
+      updatePickPill(`Moving rail along ${axis.toUpperCase()}: ${snapped >= 0 ? '+' : ''}${snapped} mm`);
+    } catch {
+      // Hold at last valid position
+    }
+  },
+
+  onDragRailsEnd() {
+    if (railDragSession?.changed) {
+      pushHistory(railDragSession.baseSnapshot);
+    }
+    railDragSession = null;
+    state.selectedRailIds = [];
+    syncAll();
+  },
+  
   onPick(target, { index, total }) {
     contextMenu.close();
     state.error = '';
@@ -678,6 +975,20 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       x,
       y,
       defaultMount: state.preview.mount,
+      canPaste: Boolean(clipboard),
+      pasteLabel: getClipboardLabel(),
+      historyCount: state.history.length,
+    });
+  },
+
+
+  onCanvasContextMenu({ x, y }) {
+    contextMenu.openCanvas({
+      canPaste: Boolean(clipboard),
+      pasteLabel: getClipboardLabel(),
+      historyCount: state.history.length,
+      x,
+      y,
     });
   },
 
@@ -766,11 +1077,15 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   },
 
   onRailDrawStatus({ axis, length, valid }) {
+    isAddingRail = true;
+    railLenPrompt.show(axis, length); // <-- ADD THIS LINE
     const hint = valid ? 'Click to place rail' : 'Move along X, Y, or Z';
     updatePickPill(`Add Aluminum Rail [${axis.toUpperCase()}]: ${length} mm — ${hint} (Esc/Right-click cancel)`);
   },
 
   onRailDrawCommit(railSpec) {
+    isAddingRail = false; railLengthBuffer = '';
+    railLenPrompt.hide(); // <-- ADD THIS LINE
     const ok = runEdit((draft) => {
       addCustomRail(draft, railSpec);
     });
@@ -781,6 +1096,8 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   },
 
   onRailDrawCancel() {
+    isAddingRail = false; railLengthBuffer = '';
+    railLenPrompt.hide(); // <-- ADD THIS LINE
     const cell = getSelectedCell();
     updatePickPill(`Cancelled · Selected: Cell ${cell?.label || ''}`);
   },
@@ -995,6 +1312,100 @@ const hudEl = document.querySelector('#floating-hud');
 const floatingHud = mountFloatingHud(hudEl, sharedActions);
 makeHudMovable(hudEl);
 
+const panelInspector = mountPanelInspector(document.querySelector('.viewport-wrap'), {
+  onSetMaterial(panelId, patch) {
+    let switched = false;
+    const ok = runEdit((draft) => {
+      const res = setPanelMaterial(draft, panelId, patch);
+      switched = res.autoSwitchedMount;
+    });
+    if (ok && switched) {
+      updatePickPill('Thickness exceeded T-slot limit — automatically switched panel to Flush');
+    }
+  },
+  onSetMount(panelId, mount) {
+    runEdit((draft) => {
+      setPanelMount(draft, panelId, mount);
+    });
+  },
+  onMergeOverlay(panelIdA, panelIdB) {
+    const ok = runEdit((draft) => {
+      const { mergedPanel } = mergeOverlayPanels(draft, panelIdA, panelIdB);
+      return { selectedPanelId: mergedPanel.id };
+    });
+    if (ok) updatePickPill('Merged adjacent coplanar overlay sheets into 1 sheet');
+  },
+  onDeletePanel(panelId) {
+    runEdit((draft) => {
+      setPanelEnabled(draft, panelId, false);
+      return { selectedPanelId: null };
+    });
+  },
+  onClose() {
+    sharedActions.onSelectPanel(null);
+  },
+});
+
+const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'), {
+  onSelectFullLine(edgeId) {
+    state.selectedRailIds = getCollinearRailRun(getActiveTopology(), edgeId);
+    viewport.setSelectedRails(state.selectedRailIds);
+    syncUIOnly();
+    updatePickPill(`Selected full rail run (${state.selectedRailIds.length} segments)`);
+  },
+  onTrimRail(edgeId, newLength, keepSide) {
+    const ok = runEdit((draft) => {
+      trimRail(draft, edgeId, newLength, keepSide);
+    });
+    if (ok) {
+      state.selectedRailIds = [];
+      updatePickPill(`Cut rail to ${newLength} mm`);
+    }
+    
+  },
+  onMoveRails(edgeIds, moveAxis, deltaMm) {
+    runEdit((draft) => {
+      moveRails(draft, edgeIds, moveAxis, deltaMm);
+    });
+    state.selectedRailIds = [];
+  },
+  onDeleteRails(edgeIds) {
+    const ok = runEdit((draft) => {
+      const nodeMap = new Map(draft.nodes.map((n) => [n.id, n]));
+      for (const id of edgeIds) {
+        const edge = draft.edges.find((e) => e.id === id);
+        if (!edge) continue;
+        const a = nodeMap.get(edge.from);
+        const b = nodeMap.get(edge.to);
+        const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== edge.axis);
+        deleteRail(draft, {
+          axis: edge.axis,
+          u: a[uAx],
+          v: a[vAx],
+          lo: Math.min(a[edge.axis], b[edge.axis]),
+          hi: Math.max(a[edge.axis], b[edge.axis]),
+          cutLength: edge.cutLength,
+        });
+      }
+    });
+    if (ok) {
+      state.selectedRailIds = [];
+      updatePickPill(`Deleted ${edgeIds.length} rail(s)`);
+    }
+  },
+  onClose() {
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
+    syncUIOnly();
+  },
+});
+
+const railLenPrompt = mountRailLengthPrompt(document.querySelector('.viewport-wrap'), {
+  onCommitLength(len) {
+    viewport.commitRailDrawWithLength(len);
+  },
+});
+
 const sidebar = mountSidebar(document.querySelector('#sidebar'), {
   ...sharedActions,
 
@@ -1054,12 +1465,20 @@ const sidebar = mountSidebar(document.querySelector('#sidebar'), {
     });
   },
 
-  onUndo() {
+  doUndo() {
     viewport.cancelAddCellDraw(true);
     viewport.cancelAddRailDraw(true);
     viewport.cancelNodeSnap(true);
+    railLenPrompt.hide();
+    isAddingRail = false;
+    railLengthBuffer = '';
     state.snapModeActive = false;
-    if (state.history.length === 0) return;
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
+    if (state.history.length === 0) {
+      console.warn('Undo called, but state.history is empty');
+      return;
+    }
     const prev = state.history.pop();
     state.objects = prev.objects;
     state.nextObjNum = prev.nextObjNum;
@@ -1068,6 +1487,7 @@ const sidebar = mountSidebar(document.querySelector('#sidebar'), {
     state.selectedPanelId = prev.selectedPanelId;
     state.error = '';
     syncAll();
+    updatePickPill(`Undid last action (${state.history.length} left)`);
   },
 
   onResetModel() {
@@ -1144,9 +1564,11 @@ function updateValidationOverlays() {
     floatingWarnText.innerHTML = `⚠ [${active.name}] ${parts.join(' · ')} — right-click a red <strong>!</strong> node to connect rails.`;
     floatingWarnFixBtn.hidden = false;
     floatingWarnBanner.hidden = false;
-  } else if (allWarnings.length > 0) {
+} else if (allWarnings.length > 0) {
+    const hasClashes = (validation.bracePanelCollisions?.length || 0) > 0;
     floatingWarnText.textContent = `⚠ [${active.name}] ${allWarnings[0]}`;
-    floatingWarnFixBtn.hidden = true;
+    floatingWarnFixBtn.textContent = hasClashes ? 'Auto-Fix Clashes (→ Insertion)' : 'Auto-Fix Nodes';
+    floatingWarnFixBtn.hidden = !hasClashes;
     floatingWarnBanner.hidden = false;
   } else {
     floatingWarnBanner.hidden = true;
@@ -1161,21 +1583,63 @@ function updateValidationOverlays() {
   }
 }
 
+
+function doUndo() {
+  viewport.cancelAddCellDraw(true);
+  viewport.cancelAddRailDraw(true);
+  viewport.cancelNodeSnap(true);
+  railLenPrompt.hide();
+  isAddingRail = false;
+  railLengthBuffer = '';
+  state.snapModeActive = false;
+  state.selectedRailIds = [];
+  viewport.setSelectedRails([]);
+  if (state.history.length === 0) return;
+  const prev = state.history.pop();
+  state.objects = prev.objects;
+  state.nextObjNum = prev.nextObjNum;
+  state.activeObjectId = prev.activeObjectId;
+  state.selectedCellId = prev.selectedCellId;
+  state.selectedPanelId = prev.selectedPanelId;
+  state.error = '';
+  syncAll();
+  updatePickPill(`Undid last action (${state.history.length} left)`);
+}
+
 function syncUIOnly() {
   renderObjectBar();
   const vs = getViewState();
   sidebar.update(vs);
   floatingHud.update(vs);
+  panelInspector.update({
+    topology: vs.topology,
+    selectedPanelId: state.selectedPanelId,
+    mergeableOverlays: state.selectedPanelId
+      ? getMergeableOverlayPanels(vs.topology, state.selectedPanelId)
+      : [],
+    validation: state.validation,
+    slotDepth: state.slotDepth,
+    clearance: state.clearance,
+  });
   updateValidationOverlays();
+  railInspector.update({
+    topology: vs.topology,
+    selectedRailIds: state.selectedRailIds,
+    snapMm: state.snapMm,
+  });
 }
 
 function syncAll() {
   const active = getActiveObject();
   const topology = active.topology;
 
-  if (!topology.cells.some((c) => c.id === state.selectedCellId)) {
-    state.selectedCellId = topology.cells[0]?.id || null;
+if (
+    state.selectedCellId &&
+    !topology.cells.some((c) => c.id === state.selectedCellId)
+  ) {
+    state.selectedCellId = null;
   }
+  
   if (
     state.selectedPanelId &&
     !topology.panels.some((p) => p.id === state.selectedPanelId && p.enabled !== false)
@@ -1185,6 +1649,10 @@ function syncAll() {
 
   state.preview.ratio = applySnappedRatio(state.preview.ratio);
   state.validation = validateStructureAndJoints(topology);
+  const panelCheck = validatePanelsAndBraces(topology, state.validation, { clearance: state.clearance });
+  state.validation.collidingPanelIds = panelCheck.collidingPanelIds;
+  state.validation.bracePanelCollisions = panelCheck.bracePanelCollisions;
+  state.validation.warnings = [...new Set([...(state.validation.warnings || []), ...panelCheck.warnings])];
   state.bom = generateBOM(topology, { slotDepth: state.slotDepth, clearance: state.clearance });
   state.bom.jointSummary = state.validation;
 
@@ -1199,7 +1667,70 @@ function syncAll() {
     otherObjects: getOtherObjects(),
     moveMode: state.moveMode,
   });
+
+  viewport.setSelectedRails(state.selectedRailIds);
   syncUIOnly();
 }
 
 syncAll();
+
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName;
+  const typingInInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+  // 1. Direct number typing while adding a rail (e.g. type "350" + Enter)
+  // 1. Direct number typing while adding a rail (e.g. type "350" + Enter)
+  if (isAddingRail && !typingInInput) {
+    if (e.key >= '0' && e.key <= '9') {
+      e.preventDefault();
+      railLengthBuffer += e.key;
+      const num = Number(railLengthBuffer);
+      const inp = document.querySelector('#rlp-input');
+      if (inp) inp.value = railLengthBuffer;
+      if (num > 0) viewport.previewRailDrawLength(num); // <-- added
+      updatePickPill(`Add Rail length: ${num} mm — press Enter to place (Backspace to edit)`);
+      return;
+    }
+    if (e.key === 'Backspace' && railLengthBuffer.length > 0) {
+      e.preventDefault();
+      railLengthBuffer = railLengthBuffer.slice(0, -1);
+      const inp = document.querySelector('#rlp-input');
+      if (inp) inp.value = railLengthBuffer;
+      const num = Number(railLengthBuffer); // <-- added
+      if (num > 0) viewport.previewRailDrawLength(num); // <-- added
+      return;
+    }
+    if (e.key === 'Enter' && railLengthBuffer.length > 0) {
+      e.preventDefault();
+      const num = Number(railLengthBuffer);
+      railLengthBuffer = '';
+      if (num > 0) viewport.commitRailDrawWithLength(num);
+      return;
+    }
+  }
+
+
+  if (typingInInput) return;
+
+  // 2. Ctrl+Z -> Undo
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    doUndo();
+    return;
+  }
+
+  // 3. Ctrl+C -> Copy selected rails (or whole active frame if no rails selected)
+  // 3. Ctrl+C -> Copy selected rails (or whole active frame if no rails selected)
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+    e.preventDefault();
+    copyToClipboard('auto');
+    return;
+  }
+
+  // 4. Ctrl+V -> Paste copied rails or frame
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+    if (!clipboard) return;
+    e.preventDefault();
+    pasteFromClipboard();
+  }
+});

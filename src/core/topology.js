@@ -1,5 +1,13 @@
 // src/core/topology.js
-import { PANEL_MOUNTS, calculatePanelCut } from './panels.js';
+import {
+  PANEL_MOUNTS,
+  calculatePanelCut,
+  resolveOverlayLayouts,
+  getPanelMaterial,
+  getMaterialPreset,
+  getMaxSlotThickness,
+  getOverlayDir,
+} from './panels.js';
 
 const EPS = 0.01;
 const MIN_PANEL_CLEAR = 12;
@@ -473,6 +481,10 @@ function splitPanelsByEdge(topology, edge) {
   let didSplit = false;
 
   for (const panel of topology.panels) {
+    if (panel.mergedOverlay && panel.mount === 'overlay') {
+      nextPanels.push(panel);
+      continue;
+    }
     if (panel.axis === runAxis || Math.abs(a[panel.axis] - panel.coord) > EPS) {
       nextPanels.push(panel);
       continue;
@@ -738,6 +750,25 @@ export function createBoxTopology({ width = 600, depth = 400, height = 800, prof
   return topology;
 }
 
+function remapJointConnections(topology, mapX, mapY, mapZ) {
+  if (!topology.jointConnections) return;
+  const next = {};
+  for (const [key, val] of Object.entries(topology.jointConnections)) {
+    const parts = key.split('|');
+    if (parts.length === 3) {
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      const z = Number(parts[2]);
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+        next[`${round2(mapX(x))}|${round2(mapY(y))}|${round2(mapZ(z))}`] = val;
+        continue;
+      }
+    }
+    next[key] = val;
+  }
+  topology.jointConnections = next;
+}
+
 export function resizeCabinet(topology, { width, depth, height, profile, snapMm = 0 }) {
   const newP = profile ?? topology.profile;
   const newW = width ?? topology.bounds.width;
@@ -858,6 +889,7 @@ export function resizeCabinet(topology, { width, depth, height, profile, snapMm 
 
   topology.profile = newP;
   topology.bounds = { width: newW, depth: newD, height: newH };
+  remapJointConnections(topology, mapX, mapY, mapZ);
   syncEdgesAndPanels(topology);
   return topology;
 }
@@ -920,6 +952,7 @@ export function moveCellFace(topology, cellId, axis, side, targetCoord) {
   }
   const cell = topology.cells.find((c) => c.id === cellId);
   if (!cell) throw new Error(`Cell '${cellId}' not found.`);
+  const oldCoord = cell.bounds[side === 'max' ? `${axis}1` : `${axis}0`];
 
   const p = topology.profile;
   const hp = p / 2;
@@ -1027,6 +1060,14 @@ export function moveCellFace(topology, cellId, axis, side, targetCoord) {
   for (const c of sideLow) c.bounds[a1] = newVal;
   for (const c of sideHigh) c.bounds[a0] = newVal;
 
+
+  const mapMoved = (v) => (Math.abs(v - oldCoord) < EPS ? targetCoord : v);
+  remapJointConnections(
+    topology,
+    axis === 'x' ? mapMoved : (v) => v,
+    axis === 'y' ? mapMoved : (v) => v,
+    axis === 'z' ? mapMoved : (v) => v
+  );
   syncEdgesAndPanels(topology);
   return topology;
 }
@@ -1267,8 +1308,113 @@ export function setPanelMount(topology, panelId, mount) {
   }
   const panel = topology.panels.find((p) => p.id === panelId);
   if (!panel) throw new Error(`Panel '${panelId}' not found.`);
+
+  if (mount === 'slot') {
+    const mat = getPanelMaterial(panel);
+    const maxSlot = getMaxSlotThickness(topology.profile);
+    if (mat.thickness > maxSlot + EPS) {
+      throw new Error(
+        `Cannot use Slot mount: ${mat.thickness} mm exceeds the ${maxSlot} mm limit for ${topology.profile}${topology.profile}. Use Flush/Overlay or pick a thinner sheet.`
+      );
+    }
+  }
+
   panel.mount = mount;
+  if (mount !== 'overlay') panel.mergedOverlay = false;
   return panel;
+}
+
+export function setPanelMaterial(topology, panelId, { materialId, thickness } = {}) {
+  const panel = topology.panels.find((p) => p.id === panelId);
+  if (!panel) throw new Error(`Panel '${panelId}' not found.`);
+
+  if (materialId) {
+    const preset = getMaterialPreset(materialId);
+    panel.materialId = preset.id;
+    panel.thickness = Number.isFinite(thickness) && thickness > 0 ? round2(thickness) : preset.thickness;
+  } else if (Number.isFinite(thickness) && thickness > 0) {
+    panel.thickness = round2(thickness);
+  }
+
+  // Idiot-proof guard: auto-switch Slot -> Flush if chosen material is too thick for the T-slot
+  let autoSwitchedMount = false;
+  const maxSlot = getMaxSlotThickness(topology.profile);
+  if (panel.mount === 'slot' && getPanelMaterial(panel).thickness > maxSlot + EPS) {
+    panel.mount = 'flush';
+    autoSwitchedMount = true;
+  }
+
+  return { panel, autoSwitchedMount };
+}
+
+export function getMergeableOverlayPanels(topology, panelId) {
+  const a = topology.panels.find((p) => p.id === panelId && p.enabled !== false && p.mount === 'overlay');
+  if (!a) return [];
+
+  const dirA = getOverlayDir(a, topology);
+  const [u, v] = ['x', 'y', 'z'].filter((ax) => ax !== a.axis);
+  const results = [];
+
+  for (const b of topology.panels) {
+    if (b.id === a.id || b.enabled === false || b.mount !== 'overlay') continue;
+    if (b.axis !== a.axis || Math.abs(b.coord - a.coord) > EPS) continue;
+    if (getOverlayDir(b, topology) !== dirA) continue;
+
+    for (const [sep, span] of [[u, v], [v, u]]) {
+      const sameSpan =
+        Math.abs(a.bounds[`${span}0`] - b.bounds[`${span}0`]) < EPS &&
+        Math.abs(a.bounds[`${span}1`] - b.bounds[`${span}1`]) < EPS;
+      if (!sameSpan) continue;
+
+      if (Math.abs(a.bounds[`${sep}1`] - b.bounds[`${sep}0`]) < EPS) {
+        results.push({ panelId: b.id, label: b.label || b.id, sep, lo: a.bounds[`${sep}0`], hi: b.bounds[`${sep}1`] });
+        break;
+      }
+      if (Math.abs(b.bounds[`${sep}1`] - a.bounds[`${sep}0`]) < EPS) {
+        results.push({ panelId: b.id, label: b.label || b.id, sep, lo: b.bounds[`${sep}0`], hi: a.bounds[`${sep}1`] });
+        break;
+      }
+    }
+  }
+  return results;
+}
+
+export function mergeOverlayPanels(topology, panelIdA, panelIdB) {
+  const idxA = topology.panels.findIndex((p) => p.id === panelIdA);
+  const idxB = topology.panels.findIndex((p) => p.id === panelIdB);
+  if (idxA === -1 || idxB === -1) throw new Error('One of the overlay panels no longer exists.');
+
+  const match = getMergeableOverlayPanels(topology, panelIdA).find((m) => m.panelId === panelIdB);
+  if (!match) throw new Error('These two overlay sheets do not share a full coplanar edge.');
+
+  const a = topology.panels[idxA];
+  const b = topology.panels[idxB];
+  const newBounds = { ...a.bounds, [`${match.sep}0`]: match.lo, [`${match.sep}1`]: match.hi };
+  const matA = getPanelMaterial(a);
+  const matB = getPanelMaterial(b);
+  const useB = matA.category === 'unassigned' && matB.category !== 'unassigned';
+
+  const mergedPanel = {
+    ...a,
+    id: `${a.id}_m`,
+    mount: 'overlay',
+    enabled: true,
+    keepExposed: true,
+    mergedOverlay: true,
+    overlayDir: getOverlayDir(a, topology),
+    materialId: useB ? matB.id : matA.id,
+    thickness: useB ? matB.thickness : matA.thickness,
+    bounds: newBounds,
+    clearOpening: computeClearOpening(a.axis, newBounds, topology.profile),
+  };
+
+  const first = Math.min(idxA, idxB);
+  const second = Math.max(idxA, idxB);
+  topology.panels.splice(second, 1);
+  topology.panels.splice(first, 1, mergedPanel);
+
+  syncEdgesAndPanels(topology);
+  return { mergedPanel };
 }
 
 export function setPanelEnabled(topology, panelId, enabled) {
@@ -1301,8 +1447,9 @@ export function generateBOM(topology, { slotDepth = 5, clearance = 1 } = {}) {
     .map((g) => ({ ...g, roles: [...g.roles] }))
     .sort((a, b) => b.cutLength - a.cutLength);
 
+  const overlayLayouts = resolveOverlayLayouts(topology, { clearance });
   const allPanels = topology.panels.map((p) => ({
-    ...calculatePanelCut(p, { profile: topology.profile, slotDepth, clearance }),
+    ...calculatePanelCut(p, { topology, profile: topology.profile, slotDepth, clearance, overlayLayouts }),
     label: p.label || p.id,
     enabled: p.enabled !== false,
   }));
@@ -1561,4 +1708,130 @@ export function addCell(topology, rawBounds) {
   topology.cells.push(newCell);
   syncEdgesAndPanels(topology);
   return { cell: newCell };
+}
+
+// --- Rail Selection, Full-Line Run, Trim/Cut, and Move ---
+
+export function getCollinearRailRun(topology, edgeId) {
+  const start = topology.edges.find((e) => e.id === edgeId);
+  if (!start) return [];
+
+  const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+  const ax = start.axis;
+  const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== ax);
+
+  const getSpan = (e) => {
+    const a = nodeMap.get(e.from);
+    const b = nodeMap.get(e.to);
+    if (!a || !b) return null;
+    return {
+      edge: e,
+      u: a[uAx],
+      v: a[vAx],
+      lo: Math.min(a[ax], b[ax]),
+      hi: Math.max(a[ax], b[ax]),
+    };
+  };
+
+  const base = getSpan(start);
+  if (!base) return [edgeId];
+
+  const collinear = topology.edges
+    .filter((e) => e.axis === ax)
+    .map(getSpan)
+    .filter((s) => s && Math.abs(s.u - base.u) < EPS && Math.abs(s.v - base.v) < EPS);
+
+  // Flood-fill connected collinear segments all the way to both ends
+  const visited = new Set([start.id]);
+  const queue = [base];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const cand of collinear) {
+      if (visited.has(cand.edge.id)) continue;
+      const touches =
+        Math.abs(cand.lo - cur.hi) < EPS ||
+        Math.abs(cand.hi - cur.lo) < EPS ||
+        (cand.lo <= cur.hi + EPS && cand.hi >= cur.lo - EPS);
+      if (touches) {
+        visited.add(cand.edge.id);
+        queue.push(cand);
+      }
+    }
+  }
+  return [...visited];
+}
+
+export function trimRail(topology, edgeId, newLength, keepSide = 'start') {
+  const edge = topology.edges.find((e) => e.id === edgeId);
+  if (!edge) throw new Error('Rail not found.');
+
+  const p = topology.profile;
+  const targetLen = round2(Number(newLength));
+  if (!Number.isFinite(targetLen) || targetLen < p) {
+    throw new Error(`New length must be at least ${p} mm.`);
+  }
+
+  const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+  const a = nodeMap.get(edge.from);
+  const b = nodeMap.get(edge.to);
+  if (!a || !b) throw new Error('Rail endpoints not found.');
+
+  const ax = edge.axis;
+  const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== ax);
+  const lo = Math.min(a[ax], b[ax]);
+  const hi = Math.max(a[ax], b[ax]);
+  const fullSpan = round2(hi - lo);
+
+  if (targetLen >= fullSpan - EPS) {
+    throw new Error(`Enter a length shorter than ${fullSpan} mm to cut this rail.`);
+  }
+
+  const newLo = keepSide === 'start' ? lo : round2(hi - targetLen);
+  const newHi = keepSide === 'start' ? round2(lo + targetLen) : hi;
+
+  deleteRail(topology, { axis: ax, u: a[uAx], v: a[vAx], lo, hi, cutLength: edge.cutLength });
+  addCustomRail(topology, { axis: ax, u: a[uAx], v: a[vAx], lo: newLo, hi: newHi, profile: p });
+}
+
+export function moveRails(topology, edgeIds, moveAxis, deltaMm) {
+  const delta = round2(Number(deltaMm));
+  if (!Number.isFinite(delta) || Math.abs(delta) < EPS) return;
+
+  const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+  const targets = topology.edges.filter((e) => edgeIds.includes(e.id));
+  if (targets.length === 0) return;
+
+  const specs = targets.map((edge) => {
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    const ax = edge.axis;
+    const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== ax);
+    return {
+      axis: ax,
+      uAx,
+      vAx,
+      u: a[uAx],
+      v: a[vAx],
+      lo: Math.min(a[ax], b[ax]),
+      hi: Math.max(a[ax], b[ax]),
+      cutLength: edge.cutLength,
+      profile: edge.profile || topology.profile,
+    };
+  });
+
+  for (const sp of specs) {
+    deleteRail(topology, sp);
+  }
+  for (const sp of specs) {
+    const next = { ...sp };
+    if (moveAxis === sp.axis) {
+      next.lo = round2(sp.lo + delta);
+      next.hi = round2(sp.hi + delta);
+    } else if (moveAxis === sp.uAx) {
+      next.u = round2(sp.u + delta);
+    } else if (moveAxis === sp.vAx) {
+      next.v = round2(sp.v + delta);
+    }
+    addCustomRail(topology, next);
+  }
 }

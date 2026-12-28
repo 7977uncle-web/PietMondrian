@@ -21,6 +21,27 @@ function injectStyles() {
       user-select: none;
     }
     .ctx-menu.node-mode { border-color: #eab308; }
+    .ctx-menu.rail-mode { border-color: #f59e0b; }
+    .ctx-cut-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 4px 4px 2px;
+    }
+    .ctx-cut-actions .ctx-btn {
+      justify-content: center;
+      background: #1e293b;
+      border: 1px solid #334155;
+    }
+    .ctx-cut-input {
+      width: 82px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 5px;
+      color: #f8fafc;
+      padding: 3px 6px;
+      font-size: 12px;
+    }
     .ctx-menu.dragging { box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72); }
     .ctx-head {
       display: flex;
@@ -151,6 +172,14 @@ export function mountContextMenu({
   onSetPairJointType,
   onSetFaceJointType,
   onHoverPair,
+  onSelectFullRailLine,
+  onTrimRail,
+  onPreviewRailCut,
+  onDeleteSelectedRails,
+  onCopy,
+  onPaste,
+  onUndo,
+  onClearSelection,
   onClose,
 }) {
   injectStyles();
@@ -198,10 +227,90 @@ export function mountContextMenu({
     }
 
     el.classList.toggle('node-mode', ctx.mode === 'node');
+    el.classList.toggle('rail-mode', ctx.mode === 'rail');
     const restorableCount = ctx.restorableRails?.length || 0;
 
     if (ctx.step === 'restore-rail') {
       el.innerHTML = renderRestoreList('Add Rail Back');
+      } else if (ctx.mode === 'rail') {
+    const multi = ctx.edgeIds.length > 1;
+    const title = multi
+      ? `${ctx.edgeIds.length} Rails Selected`
+      : `Rail ${ctx.edgeId}${ctx.axis ? ` · ${ctx.axis.toUpperCase()}` : ''}`;
+    const sub = multi ? 'multi-select' : `${ctx.lengthMm} mm`;
+
+    if (ctx.step === 'root') {
+      el.innerHTML = `
+        <div class="ctx-head" title="Drag to move">
+          <span><span class="ctx-grip">⋮⋮</span>${title}</span>
+          <span class="ctx-sub">${sub}</span>
+        </div>
+        ${!multi ? `
+          <button type="button" class="ctx-btn" data-rail-full-line="1">
+            <span>↔ Select Full Line</span>
+            <span class="ctx-sub">collinear run</span>
+          </button>
+          <button type="button" class="ctx-btn" data-step="rail-cut">
+            <span>✂ Cut / Trim Rail</span>
+            <span class="ctx-sub">${ctx.lengthMm} mm ▸</span>
+          </button>
+          <div class="ctx-sep"></div>
+        ` : ''}
+        <button type="button" class="ctx-btn" data-ctx-copy="rails">
+          <span>⎘ Copy ${multi ? `${ctx.edgeIds.length} Rails` : 'Rail'}</span>
+          <span class="ctx-sub">Ctrl+C</span>
+        </button>
+        <button type="button" class="ctx-btn" data-ctx-paste="1" ${ctx.canPaste ? '' : 'disabled'}>
+          <span>📋 Paste</span>
+          <span class="ctx-sub">${ctx.pasteLabel || 'empty'}</span>
+        </button>
+        <div class="ctx-sep"></div>
+        <button type="button" class="ctx-btn del" data-rail-delete="1">
+          <span>− Delete ${multi ? `${ctx.edgeIds.length} Rails` : 'Rail'}</span>
+          <span class="ctx-sub">remove</span>
+        </button>
+      `;
+    } else {
+      el.innerHTML = `
+        <div class="ctx-head" title="Drag to move">
+          <button type="button" class="ctx-back" data-step="root">← Back</button>
+          <span><span class="ctx-grip">⋮⋮</span>Cut Rail ${ctx.edgeId}</span>
+        </div>
+        <div class="ctx-row">
+          <span>Cut to (mm)</span>
+          <input id="ctx-cut-len" class="ctx-cut-input" type="number" min="20" step="1" value="${ctx.cutLen}" />
+        </div>
+        <div class="ctx-cut-actions">
+            <button type="button" class="ctx-btn" data-rail-trim="start">✂ Keep Start</button>
+            <button type="button" class="ctx-btn" data-rail-trim="end">✂ Keep End</button>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:10px; color:#94a3b8; padding:4px 6px 2px;">
+            <span><span style="color:#4ade80;">■</span> Keep</span>
+            <span><span style="color:#ffffff;">■</span> Cut line</span>
+            <span><span style="color:#f87171;">■</span> Remove</span>
+          </div>
+      `;
+    }
+  } else if (ctx.mode === 'canvas') {
+    el.innerHTML = `
+      <div class="ctx-head" title="Drag to move">
+        <span><span class="ctx-grip">⋮⋮</span>3D Studio</span>
+        <span class="ctx-sub">actions</span>
+      </div>
+      <button type="button" class="ctx-btn" data-ctx-paste="1" ${ctx.canPaste ? '' : 'disabled'}>
+        <span>📋 Paste</span>
+        <span class="ctx-sub">${ctx.pasteLabel || 'empty'}</span>
+      </button>
+      <button type="button" class="ctx-btn" data-ctx-undo="1" ${ctx.historyCount > 0 ? '' : 'disabled'}>
+        <span>↶ Undo</span>
+        <span class="ctx-sub">${ctx.historyCount} left</span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button type="button" class="ctx-btn" data-ctx-clear="1">
+        <span>⌧ Unselect All</span>
+        <span class="ctx-sub">Dbl-click</span>
+      </button>
+    `;
     } else if (ctx.mode === 'node') {
       const { node, edges, pairs = [], groupType = 'default', joinShape = 'corner' } = ctx;
       const anyOuterAllowed = pairs.some((pr) => pr.canOuterBrace);
@@ -320,6 +429,19 @@ export function mountContextMenu({
               <span>+ Add Rail Back</span>
               <span class="ctx-sub">${restorableCount} removed ▸</span>
             </button>` : ''}
+            <div class="ctx-sep"></div>
+        <button type="button" class="ctx-btn" data-ctx-copy="object">
+          <span>⎘ Copy Frame</span>
+          <span class="ctx-sub">Ctrl+C</span>
+        </button>
+        <button type="button" class="ctx-btn" data-ctx-paste="1" ${ctx.canPaste ? '' : 'disabled'}>
+          <span>📋 Paste</span>
+          <span class="ctx-sub">${ctx.pasteLabel || 'empty'}</span>
+        </button>
+        <button type="button" class="ctx-btn" data-ctx-undo="1" ${ctx.historyCount > 0 ? '' : 'disabled'}>
+          <span>↶ Undo</span>
+          <span class="ctx-sub">${ctx.historyCount} left</span>
+        </button>
         `;
       } else if (ctx.step === 'merge-cell') {
         el.innerHTML = `
@@ -438,6 +560,7 @@ export function mountContextMenu({
     onHoverCell?.(null);
     onHoverRail?.(null);
     onHoverPair?.(null);
+    onPreviewRailCut?.(null);
     onClose?.();
   }
 
@@ -474,7 +597,58 @@ export function mountContextMenu({
   el.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!ctx) return;
+    const copyBtn = e.target.closest('[data-ctx-copy]');
+    if (copyBtn) {
+      const mode = copyBtn.dataset.ctxCopy;
+      close();
+      onCopy?.(mode);
+      return;
+    }
 
+    if (e.target.closest('[data-ctx-paste]')) {
+      close();
+      onPaste?.();
+      return;
+    }
+
+    if (e.target.closest('[data-ctx-undo]')) {
+      close();
+      onUndo?.();
+      return;
+    }
+
+    if (e.target.closest('[data-ctx-clear]')) {
+      close();
+      onClearSelection?.();
+      return;
+    }
+
+    if (e.target.closest('[data-rail-full-line]')) {
+      const edgeId = ctx.edgeId;
+      close();
+      onSelectFullRailLine?.(edgeId);
+      return;
+    }
+
+    if (e.target.closest('[data-rail-delete]')) {
+      const ids = [...ctx.edgeIds];
+      close();
+      onDeleteSelectedRails?.(ids);
+      return;
+    }
+
+    const trimBtn = e.target.closest('[data-rail-trim]');
+    if (trimBtn) {
+      const inp = el.querySelector('#ctx-cut-len');
+      const targetLen = Number(inp ? inp.value : ctx.cutLen);
+      const keepSide = trimBtn.dataset.railTrim;
+      const edgeId = ctx.edgeId;
+      if (Number.isFinite(targetLen) && targetLen > 0) {
+        close();
+        onTrimRail?.(edgeId, targetLen, keepSide);
+      }
+      return;
+    }
     const stepBtn = e.target.closest('[data-step]');
     if (stepBtn) {
       ctx.step = stepBtn.dataset.step;
@@ -483,6 +657,15 @@ export function mountContextMenu({
       onHoverCell?.(null);
       onHoverRail?.(null);
       onHoverPair?.(null);
+      if (ctx.mode === 'rail' && ctx.step === 'rail-cut') {
+        ctx.cutSide = ctx.cutSide || 'start';
+        const val = Number(ctx.cutLen);
+        if (Number.isFinite(val) && val > 0) {
+          onPreviewRailCut?.(ctx.edgeId, val, ctx.cutSide);
+        }
+      } else {
+        onPreviewRailCut?.(null);
+      }
       render();
       return;
     }
@@ -562,6 +745,19 @@ export function mountContextMenu({
     }
   });
 
+
+  el.addEventListener('input', (e) => {
+    if (ctx && e.target.id === 'ctx-cut-len') {
+      ctx.cutLen = e.target.value;
+      const val = Number(ctx.cutLen);
+      if (Number.isFinite(val) && val > 0) {
+        onPreviewRailCut?.(ctx.edgeId, val, ctx.cutSide || 'start');
+      } else {
+        onPreviewRailCut?.(null);
+      }
+    }
+  });
+
   el.addEventListener('change', (e) => {
     if (!ctx) return;
     if (e.target.id === 'ctx-mount') {
@@ -589,6 +785,15 @@ export function mountContextMenu({
 
   el.addEventListener('pointerover', (e) => {
     if (!ctx) return;
+    const trimBtn = e.target.closest('[data-rail-trim]');
+    if (trimBtn && ctx.mode === 'rail') {
+      ctx.cutSide = trimBtn.dataset.railTrim;
+      const val = Number(ctx.cutLen);
+      if (Number.isFinite(val) && val > 0) {
+        onPreviewRailCut?.(ctx.edgeId, val, ctx.cutSide);
+      }
+      return;
+    }
     const mergeBtn = e.target.closest('[data-merge-target]');
     if (mergeBtn) {
       onHoverCell?.(mergeBtn.dataset.mergeTarget);
@@ -647,7 +852,20 @@ export function mountContextMenu({
   });
 
   return {
-    open({ cellId, cellLabel, faces, faceJoints = [], mergeNeighbors = [], restorableRails = [], x, y, defaultMount = 'flush' }) {
+    open({
+      cellId,
+      cellLabel,
+      faces,
+      faceJoints = [],
+      mergeNeighbors = [],
+      restorableRails = [],
+      x,
+      y,
+      defaultMount = 'flush',
+      canPaste = false,   // <-- added
+      pasteLabel = '',    // <-- added
+      historyCount = 0,   // <-- added
+    }) {
       ctx = {
         mode: 'cell',
         cellId,
@@ -661,6 +879,9 @@ export function mountContextMenu({
         y,
         step: 'root',
         mount: defaultMount === 'none' ? 'flush' : defaultMount,
+        canPaste,         // <-- added
+        pasteLabel,       // <-- added
+        historyCount,     // <-- added
       };
       render();
     },
@@ -673,6 +894,34 @@ export function mountContextMenu({
         groupType,
         joinShape,
         restorableRails,
+        x,
+        y,
+        step: 'root',
+      };
+      render();
+    },
+    openRail({ edgeId, edgeIds, axis, lengthMm, canPaste = false, pasteLabel = '', x, y }) {
+      ctx = {
+        mode: 'rail',
+        edgeId,
+        edgeIds: edgeIds?.length ? [...edgeIds] : [edgeId],
+        axis: axis || '',
+        lengthMm: Math.round(lengthMm || 0),
+        cutLen: Math.round(lengthMm || 0),
+        canPaste,
+        pasteLabel,
+        x,
+        y,
+        step: 'root',
+      };
+      render();
+    },
+    openCanvas({ canPaste = false, pasteLabel = '', historyCount = 0, x, y }) {
+      ctx = {
+        mode: 'canvas',
+        canPaste,
+        pasteLabel,
+        historyCount,
         x,
         y,
         step: 'root',

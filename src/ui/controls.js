@@ -101,7 +101,12 @@ export function mountFloatingHud(container, callbacks) {
 
   function update({ topology, bom, selectedCellId, selectedPanelId, mergeNeighbors, snapMm, showSplitGuide, error }) {
     const panel = selectedPanelId ? bom.panels.find((p) => p.id === selectedPanelId) : null;
+    const cell = !panel && selectedCellId ? topology.cells.find((c) => c.id === selectedCellId) : null;
     activePanelId = panel ? panel.id : null;
+
+    const showCard = Boolean(panel || cell || error);
+    container.hidden = !showCard;
+    container.style.display = showCard ? '' : 'none';
 
     if (panel) {
       el.cellView.hidden = true;
@@ -110,30 +115,27 @@ export function mountFloatingHud(container, callbacks) {
       el.panelTitle.textContent = `Panel ${panel.label}`;
       el.panelMeta.innerHTML = `clear ${panel.clearOpening}<br/>cut <strong>${panel.cutSize}</strong> · ${panel.installStage}`;
       el.panelMount.value = panel.mount;
-    } else {
+    } else if (cell) {
       el.cellView.hidden = false;
       el.panelView.hidden = true;
       container.classList.remove('sheet-mode');
 
-      const cell = topology.cells.find((c) => c.id === selectedCellId);
-      if (cell) {
-        const b = cell.bounds;
-        const p = topology.profile;
-        const cw = round1(b.x1 - b.x0 - p);
-        const cd = round1(b.z1 - b.z0 - p);
-        const ch = round1(b.y1 - b.y0 - p);
-        const step = snapMm > 0 ? snapMm : 1;
+      const b = cell.bounds;
+      const p = topology.profile;
+      const cw = round1(b.x1 - b.x0 - p);
+      const cd = round1(b.z1 - b.z0 - p);
+      const ch = round1(b.y1 - b.y0 - p);
+      const step = snapMm > 0 ? snapMm : 1;
 
-        el.cellTitle.textContent = `Cell ${cell.label}`;
-        el.cellOuter.textContent = `outer ${round1(cw + p * 2)}×${round1(cd + p * 2)}×${round1(ch + p * 2)}`;
+      el.cellTitle.textContent = `Cell ${cell.label}`;
+      el.cellOuter.textContent = `outer ${round1(cw + p * 2)}×${round1(cd + p * 2)}×${round1(ch + p * 2)}`;
 
-        el.inputW.step = String(step);
-        el.inputD.step = String(step);
-        el.inputH.step = String(step);
-        if (document.activeElement !== el.inputW) el.inputW.value = cw;
-        if (document.activeElement !== el.inputD) el.inputD.value = cd;
-        if (document.activeElement !== el.inputH) el.inputH.value = ch;
-      }
+      el.inputW.step = String(step);
+      el.inputD.step = String(step);
+      el.inputH.step = String(step);
+      if (document.activeElement !== el.inputW) el.inputW.value = cw;
+      if (document.activeElement !== el.inputD) el.inputD.value = cd;
+      if (document.activeElement !== el.inputH) el.inputH.value = ch;
 
       el.btnRemove.disabled = topology.cells.length <= 1;
       el.btnSplitToggle.textContent = showSplitGuide ? 'Split Guide: On' : 'Split Guide: Off';
@@ -151,6 +153,10 @@ export function mountFloatingHud(container, callbacks) {
         el.mergeRow.hidden = true;
         el.mergeRow.innerHTML = '';
       }
+    } else {
+      el.cellView.hidden = true;
+      el.panelView.hidden = true;
+      container.classList.remove('sheet-mode');
     }
 
     if (error) {
