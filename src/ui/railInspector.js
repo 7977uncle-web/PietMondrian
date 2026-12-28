@@ -78,6 +78,31 @@ function injectStyles() {
     }
     .ri-btn:hover { background: #293548; color: #fff; }
     .ri-btn.primary { border-color: #38bdf8; color: #7dd3fc; }
+    .ri-btn.add { border-color: rgba(52, 211, 153, 0.55); color: #6ee7b7; }
+    .ri-btn.add:hover { background: rgba(16, 185, 129, 0.22); }
+    .ri-openings-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 112px;
+      overflow-y: auto;
+      margin-bottom: 6px;
+    }
+    .ri-open-btn {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding: 4px 7px;
+      text-align: left;
+      font-size: 10.5px;
+    }
+    .ri-open-sub {
+      color: #94a3b8;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 10px;
+    }
     .ri-btn.del { border-color: rgba(248, 113, 113, 0.55); color: #fca5a5; }
     .ri-btn.del:hover { background: rgba(239, 68, 68, 0.22); }
     .ri-btn.is-active { border-color: #22c55e; color: #86efac; background: rgba(34, 197, 94, 0.14); }
@@ -226,7 +251,7 @@ function injectStyles() {
 }
 export function mountRailInspector(
   parentEl,
- { onSelectFullLine, onTrimRail, onMoveRails, onDeleteRails, onAddNodeOnRail, onPreviewRailCut, onPreviewNodeOnRail, onClose }
+ { onSelectFullLine, onTrimRail, onMoveRails, onDeleteRails, onAddNodeOnRail, onPreviewRailCut, onPreviewNodeOnRail, onAddOpening, onDeleteOpening, onHoverOpening, onClose }
 ) {
   injectStyles();
 
@@ -357,7 +382,21 @@ export function mountRailInspector(
   window.addEventListener('pointerup', () => { drag = null; });
 
  el.addEventListener('mouseover', (e) => {
-    if (!stateSnap || stateSnap.edgeIds.length !== 1) return;
+    if (!stateSnap) return;
+    const addOpen = e.target.closest('[data-ri-add-opening]');
+    if (addOpen) {
+      const op = (stateSnap.openings || []).find((o) => o.key === addOpen.dataset.riAddOpening);
+      if (op) onHoverOpening?.(op, 'add');
+      return;
+    }
+    const delOpen = e.target.closest('[data-ri-del-opening]');
+    if (delOpen) {
+      const op = (stateSnap.openings || []).find((o) => o.key === delOpen.dataset.riDelOpening);
+      if (op) onHoverOpening?.(op, 'delete');
+      return;
+    }
+    onHoverOpening?.(null);
+    if (stateSnap.edgeIds.length !== 1) return;
     const trimBtn = e.target.closest('[data-trim]');
     if (trimBtn) {
       activeCutSide = trimBtn.dataset.trim;
@@ -396,6 +435,7 @@ export function mountRailInspector(
 
   el.addEventListener('mouseleave', () => {
     onPreviewRailCut?.(null);
+    onHoverOpening?.(null);
     syncNodePreview(false);
   });
 
@@ -440,6 +480,20 @@ export function mountRailInspector(
       onMoveRails?.(stateSnap.edgeIds, moveBtn.dataset.moveAxis, step * sign);
       return;
     }
+    const addOpen = e.target.closest('[data-ri-add-opening]');
+    if (addOpen) {
+      const op = (stateSnap.openings || []).find((o) => o.key === addOpen.dataset.riAddOpening);
+      onHoverOpening?.(null);
+      if (op) onAddOpening?.(op);
+      return;
+    }
+    const delOpen = e.target.closest('[data-ri-del-opening]');
+    if (delOpen) {
+      const op = (stateSnap.openings || []).find((o) => o.key === delOpen.dataset.riDelOpening);
+      onHoverOpening?.(null);
+      if (op) onDeleteOpening?.(op);
+      return;
+    }
     if (e.target.closest('[data-ri-del]')) {
       onPreviewRailCut?.(null);
       onDeleteRails?.(stateSnap.edgeIds);
@@ -456,13 +510,14 @@ export function mountRailInspector(
   });
 
   return {
-    update({ topology, selectedRailIds = [], snapMm = 10 }) {
+    update({ topology, selectedRailIds = [], openings = [], snapMm = 10 }) {
       const edges = (topology?.edges || []).filter((e) => selectedRailIds.includes(e.id));
       if (edges.length === 0) {
         stateSnap = null;
         el.hidden = true;
         floatArrows.hidden = true;
         onPreviewRailCut?.(null);
+        onHoverOpening?.(null);
         return;
       }
 
@@ -492,7 +547,31 @@ export function mountRailInspector(
           ? ` <span style="color:#94a3b8">(span ${fullSpan})</span>`
           : '';
 
-      stateSnap = { edgeIds: edges.map((e) => e.id), axis: ax, uAx, vAx, fullSpan, minLen };
+      stateSnap = { edgeIds: edges.map((e) => e.id), axis: ax, uAx, vAx, fullSpan, minLen, openings };
+
+      const openListHtml =
+        openings.length > 0
+          ? `
+          <div class="ri-divider"></div>
+          <div class="ri-row" style="margin-bottom:4px;">
+            <span>Framed Openings (${openings.filter((o) => !o.hasPanel).length} open)</span>
+          </div>
+          <div class="ri-openings-list">
+            ${openings
+              .map((op) =>
+                op.hasPanel
+                  ? `<button type="button" class="ri-btn del ri-open-btn" data-ri-del-opening="${op.key}">
+                      <span>− Panel ${op.panelLabel}</span>
+                      <span class="ri-open-sub">${op.clearText}</span>
+                    </button>`
+                  : `<button type="button" class="ri-btn add ri-open-btn" data-ri-add-opening="${op.key}">
+                      <span>+ ${op.label}</span>
+                      <span class="ri-open-sub">${op.clearText}</span>
+                    </button>`
+              )
+              .join('')}
+          </div>`
+          : '';
 
       el.innerHTML = `
         <div class="ri-head" title="Drag to move">
@@ -546,6 +625,7 @@ export function mountRailInspector(
           <button type="button" class="ri-btn" data-move-axis="${vAx}" data-move-sign="-1">↓ −${vAx.toUpperCase()}</button>
           <button type="button" class="ri-btn" data-move-axis="${vAx}" data-move-sign="1">+${vAx.toUpperCase()} ↑</button>
         </div>
+        ${openListHtml}
         <button type="button" class="ri-btn del" style="width:100%" data-ri-del="1">Delete Selected Rail${edges.length > 1 ? 's' : ''}</button>
       `;
 

@@ -300,7 +300,10 @@ export function mountSidebar(container, callbacks) {
     </section>
 
     <section class="card">
-      <h2 id="bom-bars-title">Extrusion Cut List</h2>
+      <div class="card-head-row">
+        <h2 id="bom-bars-title">Extrusion Cut List</h2>
+        <button type="button" id="btn-open-bom-modal" class="btn-secondary" style="padding:3px 8px; font-size:11px;" title="Open full Workshop BOM &amp; Cut List (Ctrl+B)">Full BOM</button>
+      </div>
       <pre id="bom-extrusions" class="bom-pre"></pre>
     </section>
 
@@ -340,6 +343,7 @@ export function mountSidebar(container, callbacks) {
     chkLabels: container.querySelector('#toggle-labels'),
     chkDims: container.querySelector('#toggle-dims'),
     btnResetCam: container.querySelector('#btn-reset-cam'),
+    btnOpenBomModal: container.querySelector('#btn-open-bom-modal'),
     bomBarsTitle: container.querySelector('#bom-bars-title'),
     bomExtrusions: container.querySelector('#bom-extrusions'),
     bomPanelsTitle: container.querySelector('#bom-panels-title'),
@@ -402,6 +406,7 @@ export function mountSidebar(container, callbacks) {
   el.chkLabels.addEventListener('change', syncView);
   el.chkDims.addEventListener('change', syncView);
   el.btnResetCam.addEventListener('click', () => callbacks.onResetCamera());
+  el.btnOpenBomModal?.addEventListener('click', () => callbacks.onOpenBom?.());
 
   el.panelList.addEventListener('change', (e) => {
     const select = e.target.closest('select[data-panel-id]');
@@ -514,8 +519,23 @@ export function mountSidebar(container, callbacks) {
       el.panelList.innerHTML = `<div class="muted" style="font-size:12px;">No active panels.</div>`;
     } else {
       el.panelList.innerHTML = bom.panels
-        .map(
-          (p) => `
+        .map((p) => {
+          const clearTxt =
+            typeof p.clearOpening === 'string'
+              ? p.clearOpening
+              : p.clearU != null && p.clearV != null
+                ? `${p.clearU} × ${p.clearV} mm`
+                : '';
+          const cutTxt =
+            p.cutSize ||
+            (p.cutU != null && p.cutV != null
+              ? `${p.cutU} × ${p.cutV} × ${p.thickness ?? ''} mm`
+              : '');
+          const isUnassigned = p.category === 'unassigned' || p.materialId === 'unassigned';
+          const matTxt = isUnassigned
+            ? `<span style="color:#fbbf24;">Unassigned (${p.thickness ?? 5} mm)</span>`
+            : `<span style="color:#cbd5e1;">${p.materialName || 'Assigned'} · ${p.thickness} mm</span>`;
+          return `
           <div class="panel-card mount-${p.mount} ${p.id === selectedPanelId ? 'is-selected' : ''}" data-select-panel="${p.id}">
             <div class="panel-card-top">
               <strong>Panel ${p.label}</strong>
@@ -529,11 +549,11 @@ export function mountSidebar(container, callbacks) {
               </div>
             </div>
             <div class="mono panel-meta">
-              clear ${p.clearOpening} → cut <strong>${p.cutSize}</strong><br/>
-              stage: ${p.installStage}
+              clear ${clearTxt} → cut <strong>${cutTxt}</strong><br/>
+              ${matTxt}
             </div>
-          </div>`
-        )
+          </div>`;
+        })
         .join('');
     }
 
@@ -541,16 +561,22 @@ export function mountSidebar(container, callbacks) {
       el.openSlotsWrap.hidden = false;
       el.openSlotsTitle.textContent = `Open Frame Openings (${bom.openSlots.length})`;
       el.openSlotsList.innerHTML = bom.openSlots
-        .map(
-          (p) => `
+        .map((p) => {
+          const clearTxt =
+            typeof p.clearOpening === 'string'
+              ? p.clearOpening
+              : p.clearU != null && p.clearV != null
+                ? `${p.clearU} × ${p.clearV} mm`
+                : '';
+          return `
           <div class="panel-card open-slot">
             <div class="panel-card-top">
-              <span class="muted"><strong>Panel ${p.label}</strong> (${p.kind})</span>
+              <span class="muted"><strong>Panel ${p.label}</strong></span>
               <button type="button" class="btn-icon-add" data-add-panel="${p.id}">+ Add Panel</button>
             </div>
-            <div class="mono panel-meta">open frame · clear ${p.clearOpening}</div>
-          </div>`
-        )
+            <div class="mono panel-meta">open frame · clear ${clearTxt}</div>
+          </div>`;
+        })
         .join('');
     } else {
       el.openSlotsWrap.hidden = true;

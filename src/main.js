@@ -13,6 +13,8 @@ import {
   snapSplitRatio,
   setPanelMount,
   setPanelEnabled,
+  setPanelMaterial,
+  mergeOverlayPanels,
   generateBOM,
   getNodeConnectedEdges,
   deleteRail,
@@ -28,8 +30,13 @@ import {
   extrudePanelToCell,
   getMergeableOverlayPanels,
   canPanelUseOverlay,
+  findFramedOpeningsForRails,
+  findFramedOpeningsForNode,
+  addOpeningPanel,
+  deleteOpeningPanel,
+  getNodeRailPriority,
+  setNodeRailPriority,
 } from './core/topology.js';
-import { getCellFaceStates, addCellFacePanel, deleteCellFacePanel } from './core/cellSheets.js';
 import {
   getNodeConnectionPairs,
   setJointConnectionType,
@@ -45,6 +52,7 @@ import { mountEditor2D } from './ui/editor2d.js';
 import { validatePanelsAndBraces, getPanelSlotBlockers } from './core/panels.js';
 import { mountPanelInspector } from './ui/panelInspector.js';
 import { mountRailInspector, mountRailLengthPrompt } from './ui/railInspector.js';
+import { mountBomPanel } from './ui/bomPanel.js';
 
 const extraStyle = document.createElement('style');
 extraStyle.textContent = `
@@ -206,7 +214,7 @@ app.innerHTML = `
         <button type="button" class="view-tab" data-view="2d">2D Object Builder</button>
       </div>
       <div id="object-bar" class="object-bar"></div>
-      <div id="pick-pill" class="pick-pill">Right-click cell: Sheets & Merge · Right-click node: Braces / Add Rail · Use 2D Object Builder to add modules</div>
+      <div id="pick-pill" class="pick-pill">Right-click rail/node: Add/Delete Sheets &amp; Braces · Right-click cell: Merge &amp; Face Connections · Ctrl+B: BOM</div>
       <div id="floating-warn-banner" class="floating-warn-banner" hidden>
         <div id="floating-warn-text" class="floating-warn-text"></div>
         <button id="floating-warn-fix" type="button" class="floating-warn-fix" hidden>Auto-Fix Nodes</button>
@@ -299,6 +307,7 @@ const state = {
   snapMm: 10,
   slotDepth: 5,
   clearance: 1,
+  defaultMaterialId: 'unassigned',
   error: '',
   bom: null,
   validation: null,
@@ -444,6 +453,9 @@ function renderObjectBar() {
     <button type="button" id="btn-snap-nodes" class="obj-tool-btn snap ${state.snapModeActive ? 'active' : ''}" ${multi ? '' : 'disabled'} title="${multi ? 'Click a node on active object, then a node on another object to snap them together' : 'Add a 2nd object in 2D Object Builder first'}">
       🧲 Snap Node → Node
     </button>
+    <button type="button" id="btn-open-bom" class="obj-tool-btn" title="Open Workshop BOM &amp; Cut List (Ctrl+B)">
+      📋 BOM &amp; Cut List
+    </button>
     <span class="obj-pos">${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}</span>
   `;
 }
@@ -478,6 +490,11 @@ objectBar.addEventListener('click', (e) => {
         ? `Move Object ON (${active.name}) — drag X/Y/Z arrows (auto-snaps near other nodes)`
         : `Move Object OFF (${active.name})`
     );
+    return;
+  }
+  if (e.target.closest('#btn-open-bom')) {
+    contextMenu.close();
+    bomPanel.open();
     return;
   }
   if (e.target.closest('#btn-snap-nodes')) {
@@ -638,20 +655,38 @@ function pasteFromClipboard() {
 }
 
 const contextMenu = mountContextMenu({
-  onAddFace(cellId, faceKey, mount) {
-    runEdit((draft) => {
-      addCellFacePanel(draft, cellId, faceKey, { mount });
-    });
-  },
-  onDeleteFace(cellId, faceKey) {
-    runEdit((draft) => {
-      deleteCellFacePanel(draft, cellId, faceKey);
-      return { selectedPanelId: null };
-    });
-  },
   onHoverFace(info) {
     if (!info) viewport.highlightCellFace(null);
     else viewport.highlightCellFace(getActiveTopology(), info.cellId, info.faceKey, info.mode);
+  },
+  onAddOpening(opening, mount, materialId) {
+    viewport.highlightOpening(null);
+    viewport.clearRailCutPreview();
+    if (materialId) state.defaultMaterialId = materialId;
+    const ok = runEdit((draft) => {
+      const { panelId } = addOpeningPanel(draft, opening, {
+        mount,
+        materialId: materialId || state.defaultMaterialId,
+      });
+      state.selectedRailIds = [];
+      return { selectedPanelId: panelId };
+    });
+    if (ok) {
+      viewport.setSelectedRails([]);
+      syncUIOnly();
+      updatePickPill(`Added sheet (${opening.clearText})`);
+    }
+  },
+  onDeleteOpening(opening) {
+    viewport.highlightOpening(null);
+    const ok = runEdit((draft) => {
+      deleteOpeningPanel(draft, opening);
+      return { selectedPanelId: null };
+    });
+    if (ok) updatePickPill(`Deleted sheet (${opening.clearText})`);
+  },
+  onHoverOpening(opening, mode) {
+    viewport.highlightOpening(opening ? getActiveTopology() : null, opening, mode);
   },
   onMergeCell(cellId, targetCellId) {
     viewport.highlightCell(null);
@@ -701,6 +736,32 @@ const contextMenu = mountContextMenu({
       setNodePairConnectionType(draft, nodeId, targetPairKey, type);
     });
     return getNodeConnectionPairs(getActiveTopology(), nodeId);
+  },
+  onSetNodeRailPriority(nodeId, axis) {
+    let refreshedNodeId = nodeId;
+    const ok = runEdit((draft) => {
+      const { node } = setNodeRailPriority(draft, nodeId, axis);
+      if (node) refreshedNodeId = node.id;
+    });
+    if (ok) {
+      state.selectedRailIds = [];
+      viewport.setSelectedRails([]);
+      const label = axis === 'default' ? 'Default (Y > X > Z)' : `${axis.toUpperCase()} through`;
+      updatePickPill(`Node ${refreshedNodeId} priority: ${label}`);
+    }
+    const topo = getActiveTopology();
+    const node = topo.nodes.find((n) => n.id === refreshedNodeId);
+    if (!node) return null;
+    const pairInfo = getNodeConnectionPairs(topo, node.id);
+    return {
+      node,
+      edges: getNodeConnectedEdges(topo, node.id),
+      pairs: pairInfo.pairs,
+      groupType: pairInfo.groupType,
+      joinShape: pairInfo.shape,
+      openings: findFramedOpeningsForNode(topo, node.id),
+      railPriority: getNodeRailPriority(topo, node.id),
+    };
   },
   onSetFaceJointType(cellId, faceKey, type) {
     runEdit((draft) => {
@@ -901,6 +962,9 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       edgeIds: state.selectedRailIds,
       axis: edge.axis,
       lengthMm: edge.cutLength ?? Math.round(fallbackLen),
+      openings: findFramedOpeningsForRails(topology, state.selectedRailIds),
+      defaultMount: state.preview.mount,
+      defaultMaterialId: state.defaultMaterialId,
       canPaste: Boolean(clipboard),
       pasteLabel: getClipboardLabel(),
       x,
@@ -1012,6 +1076,9 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
 
   onPick(target, { index, total }) {
     contextMenu.close();
+    viewport.clearRailCutPreview();
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
     state.error = '';
     const topo = getActiveTopology();
     if (target.kind === 'cell') {
@@ -1033,6 +1100,9 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
 
   onContextMenu({ cellId, x, y }) {
     const topo = getActiveTopology();
+    viewport.clearRailCutPreview();
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
     state.selectedCellId = cellId;
     state.selectedPanelId = null;
     state.error = '';
@@ -1045,13 +1115,11 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     contextMenu.open({
       cellId,
       cellLabel: cell.label || cellId,
-      faces: getCellFaceStates(topo, cellId),
       faceJoints: getCellFaceJointSummaries(topo, cellId),
       mergeNeighbors: getMergeableNeighbors(topo, cellId),
       restorableRails: getRestorableRails(topo),
       x,
       y,
-      defaultMount: state.preview.mount,
       canPaste: Boolean(clipboard),
       pasteLabel: getClipboardLabel(),
       historyCount: state.history.length,
@@ -1082,7 +1150,11 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       pairs: pairInfo.pairs,
       groupType: pairInfo.groupType,
       joinShape: pairInfo.shape,
+      railPriority: getNodeRailPriority(topo, nodeId),
       restorableRails: getRestorableRails(topo, nodeId),
+      openings: findFramedOpeningsForNode(topo, nodeId),
+      defaultMount: state.preview.mount,
+      defaultMaterialId: state.defaultMaterialId,
       x,
       y,
     });
@@ -1350,6 +1422,11 @@ const sharedActions = {
   },
 
   onSelectPanel(panelId) {
+    if (panelId) {
+      viewport.clearRailCutPreview();
+      state.selectedRailIds = [];
+      viewport.setSelectedRails([]);
+    }
     state.selectedPanelId = panelId;
     state.error = '';
     const topo = getActiveTopology();
@@ -1400,6 +1477,7 @@ makeHudMovable(hudEl);
 const panelInspector = mountPanelInspector(document.querySelector('.viewport-wrap'), {
   onSetMaterial(panelId, patch) {
     let switched = false;
+    if (patch?.materialId) state.defaultMaterialId = patch.materialId;
     const ok = runEdit((draft) => {
       const res = setPanelMaterial(draft, panelId, patch);
       switched = res.autoSwitchedMount;
@@ -1570,6 +1648,35 @@ const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'
     }
     viewport.previewNodeOnRail(edgeId, offsetMm);
   },
+  onAddOpening(opening) {
+    viewport.highlightOpening(null);
+    viewport.clearRailCutPreview();
+    const ok = runEdit((draft) => {
+      const mount = state.preview.mount === 'none' ? 'flush' : state.preview.mount;
+      const { panelId } = addOpeningPanel(draft, opening, {
+        mount,
+        materialId: state.defaultMaterialId,
+      });
+      state.selectedRailIds = [];
+      return { selectedPanelId: panelId };
+    });
+    if (ok) {
+      viewport.setSelectedRails([]);
+      syncUIOnly();
+      updatePickPill(`Added sheet (${opening.clearText})`);
+    }
+  },
+  onDeleteOpening(opening) {
+    viewport.highlightOpening(null);
+    const ok = runEdit((draft) => {
+      deleteOpeningPanel(draft, opening);
+      return { selectedPanelId: null };
+    });
+    if (ok) updatePickPill(`Deleted sheet (${opening.clearText})`);
+  },
+  onHoverOpening(opening, mode) {
+    viewport.highlightOpening(opening ? getActiveTopology() : null, opening, mode);
+  },
   onClose() {
     viewport.clearRailCutPreview();
     state.selectedRailIds = [];
@@ -1595,6 +1702,9 @@ const sidebar = mountSidebar(document.querySelector('#sidebar'), {
 
   onSelectCell(cellId) {
     const topo = getActiveTopology();
+    viewport.clearRailCutPreview();
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
     state.selectedCellId = cellId;
     state.selectedPanelId = null;
     state.preview.ratio = applySnappedRatio(state.preview.ratio);
@@ -1695,6 +1805,63 @@ const sidebar = mountSidebar(document.querySelector('#sidebar'), {
 
   onResetCamera() {
     viewport.resetCamera();
+  },
+
+  onOpenBom() {
+    contextMenu.close();
+    bomPanel.open();
+  },
+});
+
+const bomPanel = mountBomPanel({
+  getFramesData() {
+    return {
+      activeObjectId: state.activeObjectId,
+      objects: state.objects.map((o) => ({
+        id: o.id,
+        name: o.name,
+        topology: o.topology,
+        validation: o.id === state.activeObjectId ? state.validation : undefined,
+      })),
+      slotDepth: state.slotDepth,
+      clearance: state.clearance,
+    };
+  },
+  onSetPanelMaterial(frameId, panelId, patch) {
+    const obj = state.objects.find((o) => o.id === frameId);
+    if (!obj) return;
+    if (patch?.materialId) state.defaultMaterialId = patch.materialId;
+    pushHistory(snapshotScene());
+    const draft = cloneTopology(obj.topology);
+    const res = setPanelMaterial(draft, panelId, patch);
+    obj.topology = draft;
+    syncAll();
+    if (res.autoSwitchedMount) {
+      updatePickPill('Thickness exceeded T-slot limit — automatically switched panel to Flush');
+    }
+  },
+  onBulkAssignUnassigned(frameIds, materialId) {
+    const idSet = new Set(frameIds || []);
+    const targets = state.objects.filter((o) => idSet.has(o.id));
+    if (targets.length === 0) return;
+    state.defaultMaterialId = materialId;
+    pushHistory(snapshotScene());
+    let changedCount = 0;
+    for (const obj of targets) {
+      const draft = cloneTopology(obj.topology);
+      for (const p of draft.panels || []) {
+        if (p.enabled === false) continue;
+        if (!p.materialId || p.materialId === 'unassigned') {
+          setPanelMaterial(draft, p.id, { materialId });
+          changedCount += 1;
+        }
+      }
+      obj.topology = draft;
+    }
+    syncAll();
+    if (changedCount > 0) {
+      updatePickPill(`Assigned material to ${changedCount} unassigned sheet(s)`);
+    }
   },
 });
 
@@ -1812,6 +1979,7 @@ function syncUIOnly() {
   railInspector.update({
     topology: vs.topology,
     selectedRailIds: state.selectedRailIds,
+    openings: findFramedOpeningsForRails(vs.topology, state.selectedRailIds),
     snapMm: state.snapMm,
   });
 }
@@ -1858,6 +2026,7 @@ if (
 
   viewport.setSelectedRails(state.selectedRailIds);
   syncUIOnly();
+  bomPanel.refresh();
 }
 
 syncAll();
@@ -1900,7 +2069,15 @@ window.addEventListener('keydown', (e) => {
 
   if (typingInInput) return;
 
-  // 2. Ctrl+Z -> Undo
+  // 2. Ctrl+B -> Toggle Workshop BOM & Cut List
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    contextMenu.close();
+    bomPanel.toggle();
+    return;
+  }
+
+  // 3. Ctrl+Z -> Undo
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
     doUndo();

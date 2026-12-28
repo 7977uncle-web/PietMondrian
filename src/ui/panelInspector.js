@@ -150,17 +150,24 @@ export function mountPanelInspector(
   let drag = null;
 
   el.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
     if (e.button !== 0 || !e.target.closest('.pi-head')) return;
     if (e.target.closest('button')) return;
     const pRect = parentEl.getBoundingClientRect();
     const rect = el.getBoundingClientRect();
     e.preventDefault();
-    e.stopPropagation();
     el.style.bottom = 'auto';
     el.style.left = `${rect.left - pRect.left}px`;
     el.style.top = `${rect.top - pRect.top}px`;
     drag = { offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top };
   });
+
+  el.addEventListener('pointerup', (e) => {
+    drag = null;
+    e.stopPropagation();
+  });
+  el.addEventListener('dblclick', (e) => e.stopPropagation());
+  el.addEventListener('keydown', (e) => e.stopPropagation());
 
   window.addEventListener('pointermove', (e) => {
     if (!drag) return;

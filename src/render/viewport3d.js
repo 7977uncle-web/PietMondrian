@@ -1046,6 +1046,28 @@ export function mountViewport3D(
     }
   }
 
+  function highlightOpening(topology, opening, mode = 'add') {
+    clearGroup(faceHighlightGroup);
+    if (!topology || !opening?.bounds) return;
+
+    const b = opening.bounds;
+    const p = topology.profile;
+    const cx = (b.x0 + b.x1) / 2;
+    const cy = (b.y0 + b.y1) / 2;
+    const cz = (b.z0 + b.z1) / 2;
+
+    let dims;
+    if (opening.axis === 'x') dims = [10, Math.max(8, b.y1 - b.y0 - p), Math.max(8, b.z1 - b.z0 - p)];
+    else if (opening.axis === 'y') dims = [Math.max(8, b.x1 - b.x0 - p), 10, Math.max(8, b.z1 - b.z0 - p)];
+    else dims = [Math.max(8, b.x1 - b.x0 - p), Math.max(8, b.y1 - b.y0 - p), 10];
+
+    const geo = new THREE.BoxGeometry(...dims);
+    const mesh = new THREE.Mesh(geo, mode === 'delete' ? faceDelMat : faceAddMat);
+    mesh.position.set(cx, cy, cz);
+    mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), mode === 'delete' ? faceDelWire : faceAddWire));
+    faceHighlightGroup.add(mesh);
+  }
+
   function highlightCellFace(topology, cellId, faceKey, mode = 'add') {
     clearGroup(faceHighlightGroup);
     if (!topology || !cellId || !faceKey) return;
@@ -2363,6 +2385,7 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
     updateGuide,
     setActiveOffsetLive,
     highlightCellFace,
+    highlightOpening,
     highlightCell,
     highlightRail: (railSpec, mode) => nodeTools.highlightRail(railSpec, mode),
     highlightPair: (topology, pairInfo) => braceRenderer.highlightPair(topology, pairInfo),

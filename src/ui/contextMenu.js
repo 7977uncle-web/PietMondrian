@@ -1,4 +1,5 @@
 // src/ui/contextMenu.js
+import { PANEL_MATERIALS } from '../core/panels.js';
 
 let stylesInjected = false;
 function injectStyles() {
@@ -157,10 +158,49 @@ function groupOptions(selected, allowOuter) {
   `;
 }
 
+function materialSelectOptions(selectedId) {
+  const groups = [
+    { key: 'unassigned', label: 'Placeholder' },
+    { key: 'acrylic', label: 'Acrylic / Plastic' },
+    { key: 'wood', label: 'Wood / Board' },
+  ];
+  return groups
+    .map((g) => {
+      const items = PANEL_MATERIALS.filter((m) => m.category === g.key);
+      return `<optgroup label="${g.label}">${items
+        .map(
+          (m) =>
+            `<option value="${m.id}" ${m.id === selectedId ? 'selected' : ''}>${m.name}</option>`
+        )
+        .join('')}</optgroup>`;
+    })
+    .join('');
+}
+
+function priorityOptions(priorityInfo) {
+  const { override = null, effectiveAxis = null, axes = [] } = priorityInfo || {};
+  const labels = {
+    y: 'Y · Vertical Post',
+    x: 'X · Crossbar',
+    z: 'Z · Depth Rail',
+  };
+  const effTag = effectiveAxis ? ` (${effectiveAxis.toUpperCase()})` : '';
+  return `
+    <option value="default" ${!override ? 'selected' : ''}>Default${effTag}</option>
+    ${axes
+      .map(
+        (ax) =>
+          `<option value="${ax}" ${override === ax ? 'selected' : ''}>${labels[ax] || ax.toUpperCase()}</option>`
+      )
+      .join('')}
+  `;
+}
+
 export function mountContextMenu({
-  onAddFace,
-  onDeleteFace,
   onHoverFace,
+  onAddOpening,
+  onDeleteOpening,
+  onHoverOpening,
   onMergeCell,
   onHoverCell,
   onStartAddCell,
@@ -170,6 +210,7 @@ export function mountContextMenu({
   onHoverRail,
   onSetJointType,
   onSetPairJointType,
+  onSetNodeRailPriority,
   onSetFaceJointType,
   onHoverPair,
   onSelectFullRailLine,
@@ -232,12 +273,77 @@ export function mountContextMenu({
 
     if (ctx.step === 'restore-rail') {
       el.innerHTML = renderRestoreList('Add Rail Back');
-      } else if (ctx.mode === 'rail') {
+    } else if (ctx.step === 'opening-add') {
+      const addable = (ctx.openings || []).filter((o) => !o.hasPanel);
+      const ownerTitle =
+        ctx.mode === 'node'
+          ? `Node ${ctx.node.id}`
+          : ctx.edgeIds.length > 1
+            ? `${ctx.edgeIds.length} Rails`
+            : `Rail ${ctx.edgeId}`;
+      const anyOverlay = addable.some((o) => o.canOverlay);
+      el.innerHTML = `
+        <div class="ctx-head" title="Drag to move">
+          <button type="button" class="ctx-back" data-step="root">← Back</button>
+          <span><span class="ctx-grip">⋮⋮</span>Add Sheet (${ownerTitle})</span>
+        </div>
+        <div class="ctx-row">
+          <span>Mount style</span>
+          <select id="ctx-mount">
+            <option value="flush" ${ctx.mount === 'flush' ? 'selected' : ''}>Flush (0 mm)</option>
+            <option value="slot" ${ctx.mount === 'slot' ? 'selected' : ''}>Slot (+4 mm)</option>
+            <option value="overlay" ${ctx.mount === 'overlay' ? 'selected' : ''} ${anyOverlay ? '' : 'disabled'}>Overlay ${anyOverlay ? '' : '(Exterior only)'}</option>
+          </select>
+        </div>
+        <div class="ctx-row">
+          <span>Material</span>
+          <select id="ctx-material" style="max-width:168px;">${materialSelectOptions(ctx.materialId || 'unassigned')}</select>
+        </div>
+        <div class="ctx-pair-list">
+          ${addable
+            .map(
+              (op) => `
+              <button type="button" class="ctx-btn add" data-add-opening-key="${op.key}">
+                <span>${op.label}</span>
+                <span class="ctx-sub">${op.clearText}</span>
+              </button>`
+            )
+            .join('')}
+        </div>
+      `;
+    } else if (ctx.step === 'opening-del') {
+      const deletable = (ctx.openings || []).filter((o) => o.hasPanel);
+      const ownerTitle =
+        ctx.mode === 'node'
+          ? `Node ${ctx.node.id}`
+          : ctx.edgeIds.length > 1
+            ? `${ctx.edgeIds.length} Rails`
+            : `Rail ${ctx.edgeId}`;
+      el.innerHTML = `
+        <div class="ctx-head" title="Drag to move">
+          <button type="button" class="ctx-back" data-step="root">← Back</button>
+          <span><span class="ctx-grip">⋮⋮</span>Delete Sheet (${ownerTitle})</span>
+        </div>
+        <div class="ctx-pair-list">
+          ${deletable
+            .map(
+              (op) => `
+              <button type="button" class="ctx-btn del" data-del-opening-key="${op.key}">
+                <span>Panel ${op.panelLabel} · ${op.planeLabel}</span>
+                <span class="ctx-sub">${op.clearText}</span>
+              </button>`
+            )
+            .join('')}
+        </div>
+      `;
+    } else if (ctx.mode === 'rail') {
     const multi = ctx.edgeIds.length > 1;
     const title = multi
       ? `${ctx.edgeIds.length} Rails Selected`
       : `Rail ${ctx.edgeId}${ctx.axis ? ` · ${ctx.axis.toUpperCase()}` : ''}`;
     const sub = multi ? 'multi-select' : `${ctx.lengthMm} mm`;
+    const addableOpenings = (ctx.openings || []).filter((o) => !o.hasPanel);
+    const deletableOpenings = (ctx.openings || []).filter((o) => o.hasPanel);
 
     if (ctx.step === 'root') {
       el.innerHTML = `
@@ -245,6 +351,15 @@ export function mountContextMenu({
           <span><span class="ctx-grip">⋮⋮</span>${title}</span>
           <span class="ctx-sub">${sub}</span>
         </div>
+        <button type="button" class="ctx-btn add" data-step="opening-add" ${addableOpenings.length ? '' : 'disabled'}>
+          <span>+ Add Sheet</span>
+          <span class="ctx-sub">${addableOpenings.length} open ▸</span>
+        </button>
+        <button type="button" class="ctx-btn del" data-step="opening-del" ${deletableOpenings.length ? '' : 'disabled'}>
+          <span>− Delete Sheet</span>
+          <span class="ctx-sub">${deletableOpenings.length} active ▸</span>
+        </button>
+        <div class="ctx-sep"></div>
         ${!multi ? `
           <button type="button" class="ctx-btn" data-rail-full-line="1">
             <span>↔ Select Full Line</span>
@@ -312,11 +427,14 @@ export function mountContextMenu({
       </button>
     `;
     } else if (ctx.mode === 'node') {
-      const { node, edges, pairs = [], groupType = 'default', joinShape = 'corner' } = ctx;
+      const { node, edges, pairs = [], groupType = 'default', joinShape = 'corner', railPriority = null } = ctx;
       const anyOuterAllowed = pairs.some((pr) => pr.canOuterBrace);
       const connected = arePairsConnected(pairs);
       const warnHtml = connected ? '' : '<div class="ctx-warn">⚠ Unconnected rail at this node — add a joint.</div>';
       const activeCount = pairs.filter((pr) => pr.type !== 'none').length;
+      const addableOpenings = (ctx.openings || []).filter((o) => !o.hasPanel);
+      const deletableOpenings = (ctx.openings || []).filter((o) => o.hasPanel);
+      const canSetPriority = (railPriority?.axes?.length || 0) >= 2;
 
       if (ctx.step === 'root') {
         el.innerHTML = `
@@ -325,6 +443,12 @@ export function mountContextMenu({
             <span class="ctx-sub">${Math.round(node.x)}, ${Math.round(node.y)}, ${Math.round(node.z)}</span>
           </div>
           ${warnHtml}
+          ${canSetPriority ? `
+            <div class="ctx-row" title="Choose which rail runs continuous through this node">
+              <span>Through Rail</span>
+              <select id="ctx-node-priority">${priorityOptions(railPriority)}</select>
+            </div>
+          ` : ''}
           ${pairs.length > 0 ? `
             <div class="ctx-row">
               <span>All Connections</span>
@@ -336,6 +460,15 @@ export function mountContextMenu({
             </button>
             <div class="ctx-sep"></div>
           ` : ''}
+          <button type="button" class="ctx-btn add" data-step="opening-add" ${addableOpenings.length ? '' : 'disabled'}>
+            <span>+ Add Sheet</span>
+            <span class="ctx-sub">${addableOpenings.length} open ▸</span>
+          </button>
+          <button type="button" class="ctx-btn del" data-step="opening-del" ${deletableOpenings.length ? '' : 'disabled'}>
+            <span>− Delete Sheet</span>
+            <span class="ctx-sub">${deletableOpenings.length} active ▸</span>
+          </button>
+          <div class="ctx-sep"></div>
           <button type="button" class="ctx-btn add" data-start-add-rail="1">
             <span>+ Add Aluminum Rail</span>
             <span class="ctx-sub">X / Y / Z</span>
@@ -396,8 +529,6 @@ export function mountContextMenu({
         `;
       }
     } else {
-      const addable = ctx.faces.filter((f) => f.canAdd);
-      const deletable = ctx.faces.filter((f) => f.canDelete);
       const faceJoints = ctx.faceJoints || [];
       const mergeNeighbors = ctx.mergeNeighbors || [];
 
@@ -405,17 +536,8 @@ export function mountContextMenu({
         el.innerHTML = `
           <div class="ctx-head" title="Drag to move">
             <span><span class="ctx-grip">⋮⋮</span>Cell ${ctx.cellLabel}</span>
-            <span class="ctx-sub">${deletable.length}/6 sheets</span>
+            <span class="ctx-sub">volume</span>
           </div>
-          <button type="button" class="ctx-btn add" data-step="add" ${addable.length ? '' : 'disabled'}>
-            <span>+ Add Sheet</span>
-            <span class="ctx-sub">${addable.length} open ▸</span>
-          </button>
-          <button type="button" class="ctx-btn del" data-step="delete" ${deletable.length ? '' : 'disabled'}>
-            <span>− Delete Sheet</span>
-            <span class="ctx-sub">${deletable.length} active ▸</span>
-          </button>
-          <div class="ctx-sep"></div>
           <button type="button" class="ctx-btn" data-step="merge-cell" ${mergeNeighbors.length ? '' : 'disabled'}>
             <span>⊕ Merge Cell</span>
             <span class="ctx-sub">${mergeNeighbors.length ? `${mergeNeighbors.length} match ▸` : 'no full neighbor'}</span>
@@ -475,7 +597,7 @@ export function mountContextMenu({
             )
             .join('')}
         `;
-      } else if (ctx.step === 'face-joints-detail') {
+      } else {
         const fj = faceJoints.find((item) => item.key === ctx.activeFaceKey);
         const methods = [
           { value: 'default', label: 'Default (Minimal Inner)', sub: 'bottom first' },
@@ -503,46 +625,6 @@ export function mountContextMenu({
             )
             .join('')}
         `;
-      } else if (ctx.step === 'add') {
-        el.innerHTML = `
-          <div class="ctx-head" title="Drag to move">
-            <button type="button" class="ctx-back" data-step="root">← Back</button>
-            <span><span class="ctx-grip">⋮⋮</span>Add Sheet (Cell ${ctx.cellLabel})</span>
-          </div>
-          <div class="ctx-row">
-            <span>Mount style</span>
-            <select id="ctx-mount">
-              <option value="flush" ${ctx.mount === 'flush' ? 'selected' : ''}>Flush (0 mm)</option>
-              <option value="slot" ${ctx.mount === 'slot' ? 'selected' : ''}>Slot (+4 mm)</option>
-              <option value="overlay" ${ctx.mount === 'overlay' ? 'selected' : ''}>Overlay</option>
-            </select>
-          </div>
-          ${addable
-            .map(
-              (f) => `
-              <button type="button" class="ctx-btn add" data-add-face="${f.key}">
-                <span>${f.label}</span>
-                <span class="ctx-sub">${f.clearText}</span>
-              </button>`
-            )
-            .join('')}
-        `;
-      } else {
-        el.innerHTML = `
-          <div class="ctx-head" title="Drag to move">
-            <button type="button" class="ctx-back" data-step="root">← Back</button>
-            <span><span class="ctx-grip">⋮⋮</span>Delete Sheet (Cell ${ctx.cellLabel})</span>
-          </div>
-          ${deletable
-            .map(
-              (f) => `
-              <button type="button" class="ctx-btn del" data-del-face="${f.key}">
-                <span>${f.label}</span>
-                <span class="ctx-sub">Panel ${f.activeLabels.join(', ')}</span>
-              </button>`
-            )
-            .join('')}
-        `;
       }
     }
 
@@ -557,6 +639,7 @@ export function mountContextMenu({
     el.classList.remove('dragging');
     el.hidden = true;
     onHoverFace?.(null);
+    onHoverOpening?.(null);
     onHoverCell?.(null);
     onHoverRail?.(null);
     onHoverPair?.(null);
@@ -654,6 +737,7 @@ export function mountContextMenu({
       ctx.step = stepBtn.dataset.step;
       if (ctx.step !== 'face-joints-detail') ctx.activeFaceKey = null;
       onHoverFace?.(null);
+      onHoverOpening?.(null);
       onHoverCell?.(null);
       onHoverRail?.(null);
       onHoverPair?.(null);
@@ -727,21 +811,21 @@ export function mountContextMenu({
       return;
     }
 
-    const addBtn = e.target.closest('[data-add-face]');
-    if (addBtn) {
-      const { cellId, mount } = ctx;
-      const faceKey = addBtn.dataset.addFace;
+    const addOpenBtn = e.target.closest('[data-add-opening-key]');
+    if (addOpenBtn) {
+      const op = (ctx.openings || []).find((o) => o.key === addOpenBtn.dataset.addOpeningKey);
+      const mount = ctx.mount || 'flush';
+      const materialId = ctx.materialId || 'unassigned';
       close();
-      onAddFace?.(cellId, faceKey, mount);
+      if (op) onAddOpening?.(op, mount, materialId);
       return;
     }
 
-    const delBtn = e.target.closest('[data-del-face]');
-    if (delBtn) {
-      const { cellId } = ctx;
-      const faceKey = delBtn.dataset.delFace;
+    const delOpenBtn = e.target.closest('[data-del-opening-key]');
+    if (delOpenBtn) {
+      const op = (ctx.openings || []).find((o) => o.key === delOpenBtn.dataset.delOpeningKey);
       close();
-      onDeleteFace?.(cellId, faceKey);
+      if (op) onDeleteOpening?.(op);
     }
   });
 
@@ -762,6 +846,21 @@ export function mountContextMenu({
     if (!ctx) return;
     if (e.target.id === 'ctx-mount') {
       ctx.mount = e.target.value;
+    } else if (e.target.id === 'ctx-material') {
+      ctx.materialId = e.target.value;
+    } else if (e.target.id === 'ctx-node-priority') {
+      const val = e.target.value;
+      const refreshed = onSetNodeRailPriority?.(ctx.node.id, val);
+      if (refreshed?.node) {
+        ctx.node = refreshed.node;
+        ctx.edges = refreshed.edges;
+        ctx.pairs = refreshed.pairs.map((p) => ({ ...p }));
+        ctx.groupType = refreshed.groupType;
+        ctx.joinShape = refreshed.joinShape;
+        ctx.openings = refreshed.openings;
+        ctx.railPriority = refreshed.railPriority;
+      }
+      render();
     } else if (e.target.id === 'ctx-joint-all') {
       const val = e.target.value;
       if (val === 'mixed') return;
@@ -820,17 +919,20 @@ export function mountContextMenu({
       onHoverRail?.(ctx.restorableRails[Number(resBtn.dataset.restoreIdx)], 'add');
       return;
     }
-    const addBtn = e.target.closest('[data-add-face]');
-    if (addBtn) {
-      onHoverFace?.({ cellId: ctx.cellId, faceKey: addBtn.dataset.addFace, mode: 'add' });
+    const addOpenBtn = e.target.closest('[data-add-opening-key]');
+    if (addOpenBtn) {
+      const op = (ctx.openings || []).find((o) => o.key === addOpenBtn.dataset.addOpeningKey);
+      if (op) onHoverOpening?.(op, 'add');
       return;
     }
-    const delBtn = e.target.closest('[data-del-face]');
-    if (delBtn) {
-      onHoverFace?.({ cellId: ctx.cellId, faceKey: delBtn.dataset.delFace, mode: 'delete' });
+    const delOpenBtn = e.target.closest('[data-del-opening-key]');
+    if (delOpenBtn) {
+      const op = (ctx.openings || []).find((o) => o.key === delOpenBtn.dataset.delOpeningKey);
+      if (op) onHoverOpening?.(op, 'delete');
       return;
     }
     if (ctx.step !== 'face-joints-detail') onHoverFace?.(null);
+    onHoverOpening?.(null);
     onHoverCell?.(null);
     onHoverRail?.(null);
     onHoverPair?.(null);
@@ -838,6 +940,7 @@ export function mountContextMenu({
 
   el.addEventListener('pointerleave', () => {
     if (ctx?.step !== 'face-joints-detail') onHoverFace?.(null);
+    onHoverOpening?.(null);
     onHoverCell?.(null);
     onHoverRail?.(null);
     onHoverPair?.(null);
@@ -885,7 +988,7 @@ export function mountContextMenu({
       };
       render();
     },
-    openNode({ node, edges, pairs = [], groupType = 'default', joinShape = 'corner', restorableRails = [], x, y }) {
+    openNode({ node, edges, pairs = [], groupType = 'default', joinShape = 'corner', railPriority = null, restorableRails = [], openings = [], defaultMount = 'flush', defaultMaterialId = 'unassigned', x, y }) {
       ctx = {
         mode: 'node',
         node,
@@ -893,14 +996,18 @@ export function mountContextMenu({
         pairs: pairs.map((p) => ({ ...p })),
         groupType,
         joinShape,
+        railPriority,
         restorableRails,
+        openings,
+        mount: defaultMount === 'none' ? 'flush' : defaultMount,
+        materialId: defaultMaterialId || 'unassigned',
         x,
         y,
         step: 'root',
       };
       render();
     },
-    openRail({ edgeId, edgeIds, axis, lengthMm, canPaste = false, pasteLabel = '', x, y }) {
+    openRail({ edgeId, edgeIds, axis, lengthMm, openings = [], defaultMount = 'flush', defaultMaterialId = 'unassigned', canPaste = false, pasteLabel = '', x, y }) {
       ctx = {
         mode: 'rail',
         edgeId,
@@ -908,6 +1015,9 @@ export function mountContextMenu({
         axis: axis || '',
         lengthMm: Math.round(lengthMm || 0),
         cutLen: Math.round(lengthMm || 0),
+        openings,
+        mount: defaultMount === 'none' ? 'flush' : defaultMount,
+        materialId: defaultMaterialId || 'unassigned',
         canPaste,
         pasteLabel,
         x,
