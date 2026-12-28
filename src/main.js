@@ -1433,11 +1433,17 @@ const panelInspector = mountPanelInspector(document.querySelector('.viewport-wra
       return { selectedPanelId: null };
     });
   },
+  onPreviewRailCut(edgeId, newLength, keepSide) {
+    if (!edgeId) {
+      viewport.clearRailCutPreview();
+      return;
+    }
+    viewport.previewRailCut(edgeId, newLength, keepSide);
+  },
   onClose() {
     sharedActions.onSelectPanel(null);
   },
 });
-
 const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'), {
   onSelectFullLine(edgeId) {
     state.selectedRailIds = getCollinearRailRun(getActiveTopology(), edgeId);
@@ -1446,22 +1452,73 @@ const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'
     updatePickPill(`Selected full rail run (${state.selectedRailIds.length} segments)`);
   },
   onTrimRail(edgeId, newLength, keepSide) {
+    viewport.clearRailCutPreview();
     const ok = runEdit((draft) => {
       trimRail(draft, edgeId, newLength, keepSide);
     });
     if (ok) {
       state.selectedRailIds = [];
+      viewport.setSelectedRails([]);
+      syncUIOnly();
       updatePickPill(`Cut rail to ${newLength} mm`);
     }
-    
   },
   onMoveRails(edgeIds, moveAxis, deltaMm) {
-    runEdit((draft) => {
+    viewport.clearRailCutPreview();
+    let nextSelectedIds = [];
+    const ok = runEdit((draft) => {
+      const nodeMap = new Map(draft.nodes.map((n) => [n.id, n]));
+      const targets = [];
+      for (const id of edgeIds) {
+        const edge = draft.edges.find((e) => e.id === id);
+        if (!edge) continue;
+        const a = nodeMap.get(edge.from);
+        const b = nodeMap.get(edge.to);
+        if (!a || !b) continue;
+        const ax = edge.axis;
+        const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== ax);
+        targets.push({
+          axis: ax,
+          uAx,
+          vAx,
+          u: a[uAx] + (moveAxis === uAx ? deltaMm : 0),
+          v: a[vAx] + (moveAxis === vAx ? deltaMm : 0),
+          lo: Math.min(a[ax], b[ax]) + (moveAxis === ax ? deltaMm : 0),
+          hi: Math.max(a[ax], b[ax]) + (moveAxis === ax ? deltaMm : 0),
+        });
+      }
+
       moveRails(draft, edgeIds, moveAxis, deltaMm);
+
+      const nextNodes = new Map(draft.nodes.map((n) => [n.id, n]));
+      const found = new Set();
+      for (const edge of draft.edges) {
+        const a = nextNodes.get(edge.from);
+        const b = nextNodes.get(edge.to);
+        if (!a || !b) continue;
+        const lo = Math.min(a[edge.axis], b[edge.axis]);
+        const hi = Math.max(a[edge.axis], b[edge.axis]);
+        for (const t of targets) {
+          if (edge.axis !== t.axis) continue;
+          if (Math.abs(a[t.uAx] - t.u) > 0.5 || Math.abs(a[t.vAx] - t.v) > 0.5) continue;
+          const overlap = Math.min(hi, t.hi) - Math.max(lo, t.lo);
+          if (overlap > 0.5) {
+            found.add(edge.id);
+            break;
+          }
+        }
+      }
+      nextSelectedIds = [...found];
     });
-    state.selectedRailIds = [];
+
+    if (ok) {
+      state.selectedRailIds = nextSelectedIds;
+      viewport.setSelectedRails(nextSelectedIds);
+      syncUIOnly();
+    }
   },
   onDeleteRails(edgeIds) {
+    viewport.clearRailCutPreview();
     const ok = runEdit((draft) => {
       const nodeMap = new Map(draft.nodes.map((n) => [n.id, n]));
       for (const id of edgeIds) {
@@ -1469,6 +1526,7 @@ const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'
         if (!edge) continue;
         const a = nodeMap.get(edge.from);
         const b = nodeMap.get(edge.to);
+        if (!a || !b) continue;
         const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== edge.axis);
         deleteRail(draft, {
           axis: edge.axis,
@@ -1482,10 +1540,20 @@ const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'
     });
     if (ok) {
       state.selectedRailIds = [];
+      viewport.setSelectedRails([]);
+      syncUIOnly();
       updatePickPill(`Deleted ${edgeIds.length} rail(s)`);
     }
   },
+  onPreviewRailCut(edgeId, newLength, keepSide) {
+    if (!edgeId) {
+      viewport.clearRailCutPreview();
+      return;
+    }
+    viewport.previewRailCut(edgeId, newLength, keepSide);
+  },
   onClose() {
+    viewport.clearRailCutPreview();
     state.selectedRailIds = [];
     viewport.setSelectedRails([]);
     syncUIOnly();

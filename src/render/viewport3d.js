@@ -2279,11 +2279,16 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
     const b = lastTopology.nodes.find((n) => n.id === edge.to);
     if (!a || !b) return;
 
+    const prof = lastTopology.profile;
+    const size = typeof prof === 'number' ? prof : prof?.size || prof?.width || 20;
+
     const loVal = Math.min(a[edge.axis], b[edge.axis]);
     const hiVal = Math.max(a[edge.axis], b[edge.axis]);
     const fullLen = hiVal - loVal;
     const target = Number(newLength);
-    if (!Number.isFinite(target) || target <= 0 || fullLen <= 0) return;
+    if (!Number.isFinite(target) || target < size - 0.01 || target >= fullLen - 0.5 || fullLen <= 0) {
+      return;
+    }
 
     const keepLen = Math.min(fullLen, target);
     let keepLo;
@@ -2305,9 +2310,6 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
       cutHi = hiVal;
       cutPos = keepHi;
     }
-
-    const prof = lastTopology.profile;
-    const size = typeof prof === 'number' ? prof : prof?.size || prof?.width || 20;
 
     cutPreviewGroup.position.copy(activeRoot.position);
 

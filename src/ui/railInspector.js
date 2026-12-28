@@ -80,6 +80,34 @@ function injectStyles() {
     .ri-btn.primary { border-color: #38bdf8; color: #7dd3fc; }
     .ri-btn.del { border-color: rgba(248, 113, 113, 0.55); color: #fca5a5; }
     .ri-btn.del:hover { background: rgba(239, 68, 68, 0.22); }
+    .ri-btn.is-active { border-color: #22c55e; color: #86efac; background: rgba(34, 197, 94, 0.14); }
+    .ri-cut-preview {
+      margin: 2px 0 7px;
+      padding: 5px 6px;
+      border-radius: 6px;
+      background: #0b1220;
+      border: 1px solid #263042;
+    }
+    .ri-cut-bar {
+      display: flex;
+      height: 8px;
+      border-radius: 4px;
+      overflow: hidden;
+      background: #1e293b;
+      margin-bottom: 4px;
+    }
+    .ri-cut-keep { background: #22c55e; transition: width 80ms ease; }
+    .ri-cut-drop { background: #ef4444; transition: width 80ms ease; }
+    .ri-cut-info {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10px;
+      font-family: ui-monospace, Consolas, monospace;
+      color: #cbd5e1;
+    }
+    .ri-cut-info.is-invalid { color: #fbbf24; justify-content: center; }
+    .ri-keep-txt { color: #86efac; }
+    .ri-drop-txt { color: #fca5a5; }
 
     /* 2D Floating Move Arrows hovering directly over the selected rail */
     .rail-float-arrows {
@@ -153,10 +181,9 @@ function injectStyles() {
   `;
   document.head.appendChild(style);
 }
-
 export function mountRailInspector(
   parentEl,
-  { onSelectFullLine, onTrimRail, onMoveRails, onDeleteRails, onClose }
+  { onSelectFullLine, onTrimRail, onMoveRails, onDeleteRails, onPreviewRailCut, onClose }
 ) {
   injectStyles();
 
@@ -171,19 +198,74 @@ export function mountRailInspector(
   parentEl.appendChild(floatArrows);
 
   let stateSnap = null;
+  let activeCutSide = 'start';
   let drag = null;
 
+  function syncCutPreview(emit3D = false) {
+    if (!stateSnap || stateSnap.edgeIds.length !== 1) return;
+    const input = el.querySelector('#ri-cut-len');
+    const barKeep = el.querySelector('.ri-cut-keep');
+    const barDrop = el.querySelector('.ri-cut-drop');
+    const infoEl = el.querySelector('.ri-cut-info');
+    if (!input || !barKeep || !barDrop || !infoEl) return;
+
+    const { fullSpan, minLen, axis } = stateSnap;
+    const axUp = axis.toUpperCase();
+    const target = Number(input.value);
+    const valid = Number.isFinite(target) && target >= minLen && target < fullSpan - 0.5;
+
+    el.querySelectorAll('[data-trim]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.trim === activeCutSide);
+    });
+
+    if (!valid) {
+      barKeep.style.width = '100%';
+      barDrop.style.width = '0%';
+      barKeep.style.order = '0';
+      barDrop.style.order = '1';
+      infoEl.textContent = `Enter ${minLen}–${Math.max(minLen, Math.round((fullSpan - 1) * 10) / 10)} mm`;
+      infoEl.classList.add('is-invalid');
+      if (emit3D) onPreviewRailCut?.(null);
+      return;
+    }
+
+    const keepPct = Math.max(0, Math.min(100, (target / fullSpan) * 100));
+    const cutLen = Math.round((fullSpan - target) * 10) / 10;
+    const keepIsEnd = activeCutSide === 'end';
+
+    barKeep.style.width = `${keepPct}%`;
+    barDrop.style.width = `${100 - keepPct}%`;
+    barKeep.style.order = keepIsEnd ? '1' : '0';
+    barDrop.style.order = keepIsEnd ? '0' : '1';
+
+    infoEl.classList.remove('is-invalid');
+    infoEl.innerHTML = keepIsEnd
+      ? `<span class="ri-drop-txt">Cut −${axUp}: ${cutLen} mm</span><span class="ri-keep-txt">Keep +${axUp}: ${target} mm</span>`
+      : `<span class="ri-keep-txt">Keep −${axUp}: ${target} mm</span><span class="ri-drop-txt">Cut +${axUp}: ${cutLen} mm</span>`;
+
+    if (emit3D) {
+      onPreviewRailCut?.(stateSnap.edgeIds[0], target, activeCutSide);
+    }
+  }
+
   el.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
     if (e.button !== 0 || !e.target.closest('.ri-head') || e.target.closest('button')) return;
     const pRect = parentEl.getBoundingClientRect();
     const rect = el.getBoundingClientRect();
     e.preventDefault();
-    e.stopPropagation();
     el.style.bottom = 'auto';
     el.style.left = `${rect.left - pRect.left}px`;
     el.style.top = `${rect.top - pRect.top}px`;
     drag = { offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top };
   });
+
+  el.addEventListener('pointerup', (e) => {
+    drag = null;
+    e.stopPropagation();
+  });
+  el.addEventListener('dblclick', (e) => e.stopPropagation());
+  el.addEventListener('keydown', (e) => e.stopPropagation());
 
   window.addEventListener('pointermove', (e) => {
     if (!drag) return;
@@ -196,20 +278,51 @@ export function mountRailInspector(
 
   window.addEventListener('pointerup', () => { drag = null; });
 
+  el.addEventListener('mouseover', (e) => {
+    const trimBtn = e.target.closest('[data-trim]');
+    if (!trimBtn || !stateSnap || stateSnap.edgeIds.length !== 1) return;
+    activeCutSide = trimBtn.dataset.trim;
+    syncCutPreview(true);
+  });
+
+  el.addEventListener('focusin', (e) => {
+    if (!stateSnap || stateSnap.edgeIds.length !== 1) return;
+    const trimBtn = e.target.closest('[data-trim]');
+    if (trimBtn) {
+      activeCutSide = trimBtn.dataset.trim;
+      syncCutPreview(true);
+    } else if (e.target.id === 'ri-cut-len') {
+      syncCutPreview(true);
+    }
+  });
+
+  el.addEventListener('input', (e) => {
+    if (e.target.id === 'ri-cut-len') {
+      syncCutPreview(true);
+    }
+  });
+
+  el.addEventListener('mouseleave', () => {
+    onPreviewRailCut?.(null);
+  });
+
   el.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!stateSnap) return;
     if (e.target.closest('.ri-close')) {
+      onPreviewRailCut?.(null);
       onClose?.();
       return;
     }
     if (e.target.closest('[data-full-line]')) {
+      onPreviewRailCut?.(null);
       onSelectFullLine?.(stateSnap.edgeIds[0]);
       return;
     }
     const trimBtn = e.target.closest('[data-trim]');
     if (trimBtn) {
       const len = Number(el.querySelector('#ri-cut-len')?.value);
+      onPreviewRailCut?.(null);
       onTrimRail?.(stateSnap.edgeIds[0], len, trimBtn.dataset.trim);
       return;
     }
@@ -221,6 +334,7 @@ export function mountRailInspector(
       return;
     }
     if (e.target.closest('[data-ri-del]')) {
+      onPreviewRailCut?.(null);
       onDeleteRails?.(stateSnap.edgeIds);
     }
   });
@@ -241,34 +355,62 @@ export function mountRailInspector(
         stateSnap = null;
         el.hidden = true;
         floatArrows.hidden = true;
+        onPreviewRailCut?.(null);
         return;
+      }
+
+      if (edges.length > 1) {
+        onPreviewRailCut?.(null);
       }
 
       const first = edges[0];
       const ax = first.axis;
+      const axUp = ax.toUpperCase();
       const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== ax);
       const totalLen = Math.round(edges.reduce((s, e) => s + e.cutLength, 0) * 10) / 10;
       const stepVal = snapMm > 0 ? snapMm : 10;
 
-      stateSnap = { edgeIds: edges.map((e) => e.id), axis: ax, uAx, vAx };
+      const nodeMap = new Map((topology.nodes || []).map((n) => [n.id, n]));
+      const nA = nodeMap.get(first.from);
+      const nB = nodeMap.get(first.to);
+      const fullSpan =
+        nA && nB
+          ? Math.round(Math.abs(nB[ax] - nA[ax]) * 10) / 10
+          : Math.round(first.cutLength * 10) / 10;
+      const prof = topology.profile;
+      const minLen = typeof prof === 'number' ? prof : prof?.size || prof?.width || 20;
+      const defaultCut = Math.max(minLen, Math.round(fullSpan - stepVal));
+      const spanNote =
+        edges.length === 1 && Math.abs(fullSpan - first.cutLength) > 0.5
+          ? ` <span style="color:#94a3b8">(span ${fullSpan})</span>`
+          : '';
+
+      stateSnap = { edgeIds: edges.map((e) => e.id), axis: ax, uAx, vAx, fullSpan, minLen };
 
       el.innerHTML = `
         <div class="ri-head" title="Drag to move">
-          <span>⋮⋮ ${edges.length > 1 ? `Full Rail (${edges.length} segs)` : `Rail ${first.id}`} · ${ax.toUpperCase()}</span>
+          <span>⋮⋮ ${edges.length > 1 ? `Full Rail (${edges.length} segs)` : `Rail ${first.id}`} · ${axUp}</span>
           <button type="button" class="ri-close" title="Close">×</button>
         </div>
         <div class="ri-row">
-          <span>Length: <strong>${totalLen} mm</strong></span>
+          <span>Length: <strong>${totalLen} mm</strong>${spanNote}</span>
           ${edges.length === 1 ? `<button type="button" class="ri-btn primary" style="flex:0 0 auto" data-full-line="1">Select Full Line</button>` : `<span style="color:#34d399">Full line selected</span>`}
         </div>
         ${edges.length === 1 ? `
           <div class="ri-row">
             <span>Cut to (mm)</span>
-            <input id="ri-cut-len" type="number" min="${topology.profile}" step="${stepVal}" value="${Math.max(topology.profile, Math.round(first.cutLength - stepVal))}" />
+            <input id="ri-cut-len" type="number" min="${minLen}" max="${Math.max(minLen, fullSpan - 1)}" step="${stepVal}" value="${defaultCut}" />
+          </div>
+          <div class="ri-cut-preview">
+            <div class="ri-cut-bar">
+              <div class="ri-cut-keep"></div>
+              <div class="ri-cut-drop"></div>
+            </div>
+            <div class="ri-cut-info"></div>
           </div>
           <div class="ri-btn-row">
-            <button type="button" class="ri-btn" data-trim="start">✂ Keep Start</button>
-            <button type="button" class="ri-btn" data-trim="end">✂ Keep End</button>
+            <button type="button" class="ri-btn" data-trim="start">✂ Keep −${axUp}</button>
+            <button type="button" class="ri-btn" data-trim="end">✂ Keep +${axUp}</button>
           </div>
         ` : ''}
         <div class="ri-row">
@@ -292,6 +434,7 @@ export function mountRailInspector(
       `;
 
       el.hidden = false;
+      syncCutPreview(false);
     },
     setScreenAnchor() {
       floatArrows.hidden = true;
