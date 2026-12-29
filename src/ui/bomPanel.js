@@ -14,16 +14,16 @@ import { buildSheetSVG, buildGroupLaserSVG } from '../core/cutOptimizer.js';
 import { PANEL_MATERIALS } from '../core/panels.js';
 
 const TAG_PALETTE = [
-  '#0284c7', // sky
-  '#059669', // emerald
-  '#7c3aed', // violet
-  '#d97706', // amber
-  '#db2777', // pink
-  '#0891b2', // cyan
-  '#65a30d', // lime
-  '#ea580c', // orange
-  '#4f46e5', // indigo
-  '#0d9488', // teal
+  '#1d4ed8', // cobalt
+  '#e03c24', // vermilion
+  '#15803d', // emerald
+  '#b45309', // deep ochre
+  '#4338ca', // indigo
+  '#0f766e', // teal
+  '#be123c', // crimson
+  '#1e293b', // charcoal
+  '#0369a1', // steel blue
+  '#4d7c0f', // olive
 ];
 
 function tagColor(tag) {
@@ -78,603 +78,7 @@ function downloadBlob(content, filename, mimeType) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-let stylesInjected = false;
-function injectStyles() {
-  if (stylesInjected) return;
-  stylesInjected = true;
-  const style = document.createElement('style');
-  style.textContent = `
-    .bom-backdrop {
-      position: fixed;
-      inset: 0;
-      z-index: 1200;
-      background: rgba(2, 6, 23, 0.78);
-      backdrop-filter: blur(5px);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-    }
-    .bom-backdrop[hidden] { display: none; }
-
-    .bom-modal {
-      width: min(1180px, 96vw);
-      height: min(880px, 92vh);
-      background: #0f172a;
-      border: 1px solid #334155;
-      border-radius: 12px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      color: #e2e8f0;
-      font-size: 12.5px;
-    }
-
-    .bom-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 16px;
-      background: #111b2e;
-      border-bottom: 1px solid #263042;
-      flex-wrap: wrap;
-    }
-    .bom-title-group {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    .bom-title {
-      font-size: 15px;
-      font-weight: 700;
-      color: #f8fafc;
-      letter-spacing: -0.01em;
-    }
-    .bom-scope-seg {
-      display: inline-flex;
-      background: #0b1120;
-      border: 1px solid #334155;
-      border-radius: 7px;
-      padding: 2px;
-      gap: 2px;
-    }
-    .bom-scope-btn {
-      padding: 4px 10px;
-      border-radius: 5px;
-      border: none;
-      background: transparent;
-      color: #94a3b8;
-      font-size: 11.5px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .bom-scope-btn:hover { color: #f8fafc; }
-    .bom-scope-btn.active { background: #0284c7; color: #ffffff; }
-
-    .bom-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-    .bom-btn {
-      padding: 5px 10px;
-      border-radius: 6px;
-      border: 1px solid #334155;
-      background: #1e293b;
-      color: #e2e8f0;
-      font-size: 11.5px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .bom-btn:hover:not(:disabled) { background: #293548; color: #fff; border-color: #475569; }
-    .bom-btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
-    .bom-btn.primary:hover { background: #0369a1; }
-    .bom-btn.success { background: #059669; border-color: #34d399; color: #fff; }
-    .bom-btn.close-btn {
-      width: 28px;
-      height: 28px;
-      padding: 0;
-      font-size: 16px;
-      line-height: 1;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .bom-kpis {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-      padding: 10px 16px;
-      background: #0d1424;
-      border-bottom: 1px solid #1e293b;
-    }
-    .bom-kpi {
-      background: #161f33;
-      border: 1px solid #263042;
-      border-radius: 8px;
-      padding: 8px 10px;
-    }
-    .bom-kpi-label {
-      font-size: 10.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #94a3b8;
-      margin-bottom: 3px;
-    }
-    .bom-kpi-val {
-      font-size: 15px;
-      font-weight: 700;
-      color: #f8fafc;
-      font-family: ui-monospace, Consolas, monospace;
-    }
-    .bom-kpi-sub {
-      font-size: 11px;
-      color: #94a3b8;
-      margin-top: 2px;
-    }
-
-    .bom-warn-strip {
-      padding: 8px 16px;
-      background: rgba(120, 53, 15, 0.35);
-      border-bottom: 1px solid rgba(245, 158, 11, 0.45);
-      color: #fde68a;
-      font-size: 11.5px;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      max-height: 92px;
-      overflow-y: auto;
-    }
-    .bom-warn-strip[hidden] { display: none; }
-
-    .bom-tabs-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 0 16px;
-      background: #111b2e;
-      border-bottom: 1px solid #263042;
-    }
-    .bom-tabs {
-      display: flex;
-      gap: 4px;
-    }
-    .bom-tab {
-      padding: 9px 14px;
-      border: none;
-      border-bottom: 2px solid transparent;
-      border-radius: 0;
-      background: transparent;
-      color: #94a3b8;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .bom-tab:hover { color: #f8fafc; }
-    .bom-tab.active {
-      color: #38bdf8;
-      border-bottom-color: #38bdf8;
-    }
-    .bom-tab-meta {
-      font-size: 11px;
-      color: #64748b;
-      font-family: ui-monospace, Consolas, monospace;
-    }
-
-    .bom-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 14px 16px 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-
-    .bom-controls-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: flex-end;
-      gap: 10px 14px;
-      padding: 10px 12px;
-      background: #161f33;
-      border: 1px solid #263042;
-      border-radius: 8px;
-    }
-    .bom-ctrl {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      font-size: 11px;
-      color: #94a3b8;
-    }
-    .bom-ctrl input[type="number"] {
-      width: 86px;
-      padding: 4px 6px;
-      font-size: 12px;
-      font-family: ui-monospace, Consolas, monospace;
-      background: #0b1120;
-      border: 1px solid #334155;
-      border-radius: 5px;
-      color: #f8fafc;
-    }
-    .bom-ctrl-inline {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      color: #cbd5e1;
-      padding-bottom: 4px;
-      cursor: pointer;
-    }
-    .bom-presets {
-      display: inline-flex;
-      gap: 4px;
-      margin-top: 2px;
-    }
-    .bom-chip {
-      padding: 2px 6px;
-      font-size: 10.5px;
-      border-radius: 4px;
-      border: 1px solid #334155;
-      background: #0f172a;
-      color: #94a3b8;
-      cursor: pointer;
-      font-family: ui-monospace, Consolas, monospace;
-    }
-    .bom-chip:hover { color: #fff; border-color: #38bdf8; }
-    .bom-chip.active { background: rgba(2, 132, 199, 0.3); border-color: #38bdf8; color: #e0f2fe; }
-
-    .bom-section {
-      background: #141c2e;
-      border: 1px solid #263042;
-      border-radius: 9px;
-      padding: 12px 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .bom-section-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .bom-section-title {
-      font-size: 12px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #cbd5e1;
-    }
-    .bom-section-sub {
-      font-size: 11.5px;
-      color: #94a3b8;
-      font-family: ui-monospace, Consolas, monospace;
-    }
-
-    .bom-table-wrap {
-      overflow-x: auto;
-    }
-    .bom-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-    }
-    .bom-table th {
-      text-align: left;
-      padding: 6px 8px;
-      font-size: 10.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: #94a3b8;
-      border-bottom: 1px solid #263042;
-      white-space: nowrap;
-    }
-    .bom-table td {
-      padding: 6px 8px;
-      border-bottom: 1px solid #1e293b;
-      color: #e2e8f0;
-      vertical-align: middle;
-    }
-    .bom-table tr:last-child td { border-bottom: none; }
-    .bom-table tr:hover td { background: rgba(30, 41, 59, 0.45); }
-    .bom-table td.num, .bom-table th.num {
-      text-align: right;
-      font-family: ui-monospace, Consolas, monospace;
-    }
-    .bom-mat-cell {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      flex-wrap: nowrap;
-    }
-    .bom-mat-cell select {
-      width: 150px;
-      padding: 3px 5px;
-      font-size: 11px;
-      background: #0b1120;
-      border: 1px solid #334155;
-      border-radius: 4px;
-      color: #f8fafc;
-    }
-    .bom-mat-cell.is-unassigned select {
-      border-color: rgba(245, 158, 11, 0.7);
-      color: #fde68a;
-    }
-    .bom-mat-cell input[type="number"] {
-      width: 52px;
-      padding: 3px 5px;
-      font-size: 11px;
-      font-family: ui-monospace, Consolas, monospace;
-      background: #0b1120;
-      border: 1px solid #334155;
-      border-radius: 4px;
-      color: #f8fafc;
-    }
-    .bom-bulk-mat {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-      padding: 7px 10px;
-      border-radius: 7px;
-      background: rgba(120, 53, 15, 0.28);
-      border: 1px solid rgba(245, 158, 11, 0.5);
-      font-size: 11.5px;
-      color: #fde68a;
-    }
-    .bom-bulk-mat select {
-      width: auto;
-      padding: 4px 6px;
-      font-size: 11.5px;
-      background: #0b1120;
-      border: 1px solid #475569;
-      border-radius: 5px;
-      color: #f8fafc;
-    }
-
-    .bom-tag-pill {
-      display: inline-block;
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 11px;
-      font-weight: 700;
-      color: #ffffff;
-      min-width: 28px;
-      text-align: center;
-    }
-    .bom-badge {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: 4px;
-      font-size: 10.5px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
-    }
-    .bom-badge.mount-slot { background: rgba(6, 182, 212, 0.22); color: #67e8f9; border: 1px solid rgba(6, 182, 212, 0.45); }
-    .bom-badge.mount-flush { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.45); }
-    .bom-badge.mount-overlay { background: rgba(168, 85, 247, 0.22); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); }
-    .bom-badge.unassigned { background: rgba(245, 158, 11, 0.22); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.55); }
-    .bom-badge.danger { background: rgba(239, 68, 68, 0.24); color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.55); }
-    .bom-badge.cat { background: #1e293b; color: #94a3b8; border: 1px solid #334155; }
-
-    /* 1D Stock Bar Strips */
-    .bom-bar-group {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .bom-bar-row {
-      display: grid;
-      grid-template-columns: 74px 1fr 142px;
-      align-items: center;
-      gap: 10px;
-    }
-    .bom-bar-label {
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 11px;
-      color: #cbd5e1;
-      font-weight: 600;
-    }
-    .bom-bar-track {
-      position: relative;
-      height: 28px;
-      background: #0b1120;
-      border: 1px solid #334155;
-      border-radius: 5px;
-      display: flex;
-      overflow: hidden;
-    }
-    .bom-seg-trim {
-      height: 100%;
-      background: repeating-linear-gradient(
-        -45deg,
-        #1e293b,
-        #1e293b 3px,
-        #334155 3px,
-        #334155 6px
-      );
-      flex-shrink: 0;
-    }
-    .bom-seg-cut {
-      height: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: #ffffff;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 10.5px;
-      font-weight: 700;
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      padding: 0 3px;
-      border-right: 1px solid rgba(15, 23, 42, 0.55);
-      box-sizing: border-box;
-      flex-shrink: 0;
-    }
-    .bom-seg-kerf {
-      height: 100%;
-      background: #020617;
-      flex-shrink: 0;
-    }
-    .bom-seg-offcut {
-      height: 100%;
-      flex: 1;
-      min-width: 0;
-      background: rgba(148, 163, 184, 0.08);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: #64748b;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 10px;
-      overflow: hidden;
-      white-space: nowrap;
-    }
-    .bom-bar-stat {
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 11px;
-      color: #94a3b8;
-      text-align: right;
-    }
-
-    /* 2D Sheet Nesting Cards */
-    .bom-sheet-group {
-      background: #0f172a;
-      border: 1px solid #263042;
-      border-radius: 8px;
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .bom-sheet-group.is-unassigned {
-      border-color: rgba(245, 158, 11, 0.55);
-    }
-    .bom-sheet-group-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .bom-sheet-dim-inputs {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11.5px;
-      color: #cbd5e1;
-      flex-wrap: wrap;
-    }
-    .bom-sheet-dim-inputs input {
-      width: 72px;
-      padding: 3px 6px;
-      font-size: 11.5px;
-      font-family: ui-monospace, Consolas, monospace;
-      background: #0b1120;
-      border: 1px solid #334155;
-      border-radius: 5px;
-      color: #f8fafc;
-    }
-    .bom-sheets-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-      gap: 12px;
-    }
-    .bom-sheet-card {
-      background: #161f33;
-      border: 1px solid #263042;
-      border-radius: 8px;
-      padding: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .bom-sheet-card-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      font-size: 11.5px;
-    }
-    .bom-sheet-svg-wrap {
-      width: 100%;
-      max-height: 290px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #090e1a;
-      border-radius: 6px;
-      padding: 6px;
-    }
-    .bom-sheet-svg {
-      max-width: 100%;
-      max-height: 274px;
-      width: auto;
-      height: auto;
-      display: block;
-    }
-
-    .bom-oversized-box {
-      padding: 8px 10px;
-      border-radius: 6px;
-      background: rgba(127, 29, 29, 0.35);
-      border: 1px solid rgba(239, 68, 68, 0.55);
-      color: #fecaca;
-      font-size: 11.5px;
-    }
-
-    .bom-joint-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-    .bom-joint-pill {
-      padding: 6px 10px;
-      border-radius: 7px;
-      background: #0b1120;
-      border: 1px solid #263042;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 11.5px;
-      color: #cbd5e1;
-    }
-    .bom-joint-pill strong { color: #f8fafc; }
-
-    @media (max-width: 760px) {
-      .bom-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .bom-bar-row { grid-template-columns: 60px 1fr; }
-      .bom-bar-stat { grid-column: 1 / -1; text-align: left; }
-    }
-  `;
-  document.head.appendChild(style);
-}
-
-/**
- * Mount the workshop BOM modal.
- * @param {{
- *   getFramesData: () => {
- *     activeObjectId: string,
- *     objects: Array<{ id: string, name: string, topology: object, validation?: object }>,
- *     slotDepth?: number,
- *     clearance?: number,
- *   },
- *   onClose?: () => void,
- * }} config
- */
 export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignUnassigned, onClose } = {}) {
-  injectStyles();
-
   const backdrop = document.createElement('div');
   backdrop.className = 'bom-backdrop';
   backdrop.hidden = true;
@@ -778,7 +182,7 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
 
     const tableRows =
       bom.extrusions.groups.length === 0
-        ? `<tr><td colspan="${multiFrame ? 8 : 7}" style="color:#64748b; text-align:center; padding:14px;">No extrusion edges in selection.</td></tr>`
+        ? `<tr><td colspan="${multiFrame ? 8 : 7}" class="bom-empty-cell">No extrusion edges in selection.</td></tr>`
         : bom.extrusions.groups
             .map(
               (g) => `
@@ -786,13 +190,13 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
                 <td><span class="bom-tag-pill" style="background:${tagColor(g.tag)}">${escapeHtml(g.tag)}</span></td>
                 <td class="mono">${escapeHtml(g.profileLabel)}</td>
                 <td class="num"><strong>${g.cutLength}</strong></td>
-                <td class="num" style="color:#94a3b8;">${g.centerlineLengths.join(' / ')}</td>
+                <td class="num sub-cell">${g.centerlineLengths.join(' / ')}</td>
                 <td class="num"><strong>${g.qty}</strong></td>
                 <td class="num">${(g.totalMm / 1000).toFixed(2)} m</td>
-                <td class="mono" style="color:#94a3b8;">${escapeHtml(g.axes.join('/'))} · ${escapeHtml(g.roles.join(', '))}</td>
+                <td class="mono sub-cell">${escapeHtml(g.axes.join('/'))} · ${escapeHtml(g.roles.join(', '))}</td>
                 ${
                   multiFrame
-                    ? `<td style="color:#94a3b8; font-size:11px;">${escapeHtml(
+                    ? `<td class="note-cell">${escapeHtml(
                         g.frames.map((f) => `${f.name} (${f.qty})`).join(', ')
                       )}</td>`
                     : ''
@@ -868,7 +272,7 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
 
               return `
                 <div class="bom-bar-group">
-                  <div class="bom-section-head">
+                  <div class="bom-bar-group-head">
                     <span class="bom-section-title">${escapeHtml(grp.profileLabel)} Profile — ${grp.barCount} Stock Bar${grp.barCount === 1 ? '' : 's'} @ ${grp.stockLength} mm</span>
                     <span class="bom-section-sub">Usable ${grp.usableLength} mm · Yield ${grp.yieldPct}% · Waste ${grp.wastePct}% (${(grp.totalWasteMm / 1000).toFixed(2)} m)</span>
                   </div>
@@ -909,7 +313,9 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
           <span class="bom-section-title">1D Stock-Bar Cutting Plan</span>
           <span class="bom-section-sub">${plan.totalBars} bar(s) · Yield ${plan.yieldPct}% · Waste ${plan.wastePct}%</span>
         </div>
-        ${barGroupsHtml}
+        <div class="bom-section-body">
+          ${barGroupsHtml}
+        </div>
       </div>
     `;
   }
@@ -948,11 +354,11 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
 
     const panelRows =
       bom.panels.active.length === 0
-        ? `<tr><td colspan="8" style="color:#64748b; text-align:center; padding:14px;">No active panels in selection.</td></tr>`
+        ? `<tr><td colspan="8" class="bom-empty-cell">No active panels in selection.</td></tr>`
         : bom.panels.active
             .map((p) => {
               const swatch = p.colorHex
-                ? `<span style="display:inline-block; width:9px; height:9px; border-radius:2px; background:${escapeHtml(p.colorHex)}; border:1px solid rgba(255,255,255,0.35); flex-shrink:0;"></span>`
+                ? `<span style="display:inline-block; width:9px; height:9px; background:${escapeHtml(p.colorHex)}; border:1px solid rgba(17,17,17,0.3); flex-shrink:0;"></span>`
                 : '';
               const matCell = onSetPanelMaterial
                 ? `<div class="bom-mat-cell ${p.isUnassigned ? 'is-unassigned' : ''}">
@@ -961,7 +367,7 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
                       ${buildMaterialSelectOptions(p.materialId || 'unassigned')}
                     </select>
                     <input type="number" data-bom-thick-frame="${escapeHtml(p.frameId)}" data-bom-thick-panel="${escapeHtml(p.id)}" min="1" max="40" step="0.5" value="${p.thickness ?? 5}" title="Thickness (mm)" />
-                    <span style="color:#64748b; font-size:10.5px;">mm</span>
+                    <span class="muted" style="font-size:10.5px;">mm</span>
                   </div>`
                 : p.isUnassigned
                   ? `<span class="bom-badge unassigned">Unassigned${p.thickness ? ` · ${p.thickness} mm` : ''}</span>`
@@ -969,13 +375,13 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
               return `
                 <tr>
                   <td><span class="bom-tag-pill" style="background:${tagColor(p.tag)}">${escapeHtml(p.tag)}</span></td>
-                  <td><strong>Panel ${escapeHtml(p.label)}</strong> <span style="color:#64748b; font-size:11px;">(${escapeHtml(p.kind)})</span></td>
-                  <td style="color:#94a3b8;">${escapeHtml(p.frameName)}</td>
+                  <td><strong>Panel ${escapeHtml(p.label)}</strong> <span class="muted">(${escapeHtml(p.kind)})</span></td>
+                  <td class="sub-cell">${escapeHtml(p.frameName)}</td>
                   <td><span class="bom-badge mount-${escapeHtml(p.mount)}">${escapeHtml(p.mount)}</span></td>
                   <td>${matCell}</td>
-                  <td class="num" style="color:#94a3b8;">${p.clearU} × ${p.clearV}</td>
+                  <td class="num sub-cell">${p.clearU} × ${p.clearV}</td>
                   <td class="num"><strong>${p.cutU} × ${p.cutV}</strong></td>
-                  <td style="color:#94a3b8; font-size:11px;">${escapeHtml(p.installStage)}</td>
+                  <td class="note-cell">${escapeHtml(p.installStage)}</td>
                 </tr>`;
             })
             .join('');
@@ -1007,7 +413,7 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
                       <div class="bom-sheet-card-head">
                         <div>
                           <strong>Sheet #${sh.sheetIndex}</strong>
-                          <span class="mono" style="color:#94a3b8; margin-left:6px;">${sh.placements.length} part${sh.placements.length === 1 ? '' : 's'} · ${sh.yieldPct}% yield</span>
+                          <span class="mono muted" style="margin-left:6px;">${sh.placements.length} part${sh.placements.length === 1 ? '' : 's'} · ${sh.yieldPct}% yield</span>
                         </div>
                         <button type="button" class="bom-btn" data-dl-sheet-svg="${gIdx}:${sh.sheetIndex - 1}" title="Download true-scale ${sh.width}×${sh.height} mm laser-ready SVG">Laser SVG</button>
                       </div>
@@ -1089,7 +495,7 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
             <tbody>${panelRows}</tbody>
           </table>
         </div>
-        ${openSlotNote}
+        ${openSlotNote ? `<div class="bom-section-body" style="padding-top:8px; padding-bottom:8px;">${openSlotNote}</div>` : ''}
       </div>
 
       <div class="bom-section">
@@ -1097,7 +503,9 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
           <span class="bom-section-title">2D Sheet Nesting &amp; Laser SVG Export</span>
           <span class="bom-section-sub">${plan.totalSheets} total sheet(s) · True-scale mm SVG (red 0.1mm cut / blue engrave)</span>
         </div>
-        ${groupsHtml}
+        <div class="bom-section-body">
+          ${groupsHtml}
+        </div>
       </div>
     `;
   }
@@ -1112,8 +520,8 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
           <label for="bom-spare-pct">Fastener Spare (%)</label>
           <input type="number" id="bom-spare-pct" data-opt="sparePct" min="0" max="50" step="5" value="${opts.sparePct}" />
         </div>
-        <div style="font-size:11.5px; color:#94a3b8; line-height:1.45; padding-bottom:2px;">
-          Mapped 1:1 from <span class="mono" style="color:#cbd5e1;">validateStructureAndJoints()</span>.<br/>
+        <div class="bom-hw-note">
+          Mapped 1:1 from <span class="mono">validateStructureAndJoints()</span>.<br/>
           Defaults: Inner Brace = 2 bolts + 2 T-nuts · Insertion = 2 set screws · Outer L = 4 / T = 5 / X = 8 bolts &amp; T-nuts.
         </div>
       </div>
@@ -1121,7 +529,7 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
 
     const hwRows =
       bom.hardware.items.length === 0
-        ? `<tr><td colspan="7" style="color:#64748b; text-align:center; padding:14px;">No hardware required.</td></tr>`
+        ? `<tr><td colspan="7" class="bom-empty-cell">No hardware required.</td></tr>`
         : bom.hardware.items
             .map(
               (h) => `
@@ -1129,10 +537,10 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
                 <td><span class="bom-badge cat">${escapeHtml(h.category)}</span></td>
                 <td class="mono">${escapeHtml(h.profileLabel)}</td>
                 <td><strong>${escapeHtml(h.name)}</strong></td>
-                <td style="color:#94a3b8;">${escapeHtml(h.spec)}</td>
+                <td class="sub-cell">${escapeHtml(h.spec)}</td>
                 <td class="num">${h.exactQty} ${escapeHtml(h.unit)}</td>
-                <td class="num"><strong style="color:${h.spareApplied ? '#38bdf8' : '#f8fafc'};">${h.orderQty} ${escapeHtml(h.unit)}</strong></td>
-                <td style="color:#94a3b8; font-size:11px;">${escapeHtml(h.note)}</td>
+                <td class="num"><strong class="${h.spareApplied ? 'bom-order-highlight' : ''}">${h.orderQty} ${escapeHtml(h.unit)}</strong></td>
+                <td class="note-cell">${escapeHtml(h.note)}</td>
               </tr>`
             )
             .join('');
@@ -1146,10 +554,12 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
             ${jt.unconnectedNodes > 0 || jt.collidingNodes > 0 ? `⚠ ${jt.unconnectedNodes} unconnected · ${jt.collidingNodes} colliding` : '✓ All joints structurally validated'}
           </span>
         </div>
-        <div class="bom-joint-pills">
-          <div class="bom-joint-pill">Inner Braces: <strong>${jt.inner_brace}</strong></div>
-          <div class="bom-joint-pill">Hidden Insertions: <strong>${jt.insertion}</strong></div>
-          <div class="bom-joint-pill">Outer Plates: <strong>${jt.outer_brace}</strong> (L: <strong>${os.corner}</strong> · T: <strong>${os.tee}</strong> · X: <strong>${os.cross}</strong>)</div>
+        <div class="bom-section-body">
+          <div class="bom-joint-pills">
+            <div class="bom-joint-pill">Inner Braces: <strong>${jt.inner_brace}</strong></div>
+            <div class="bom-joint-pill">Hidden Insertions: <strong>${jt.insertion}</strong></div>
+            <div class="bom-joint-pill">Outer Plates: <strong>${jt.outer_brace}</strong> (L: <strong>${os.corner}</strong> · T: <strong>${os.tee}</strong> · X: <strong>${os.cross}</strong>)</div>
+          </div>
         </div>
       </div>
 
@@ -1202,7 +612,8 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
     modal.innerHTML = `
       <div class="bom-header">
         <div class="bom-title-group">
-          <span class="bom-title">Workshop BOM &amp; Cut List</span>
+          <span class="bom-title-badge">BOM</span>
+          <span class="bom-title">Workshop Cut List</span>
           <div class="bom-scope-seg">
             <button type="button" class="bom-scope-btn ${opts.scope === 'active' ? 'active' : ''}" data-scope="active">Active Frame</button>
             <button type="button" class="bom-scope-btn ${opts.scope === 'all' ? 'active' : ''}" data-scope="all" ${totalSceneFrames <= 1 ? 'disabled title="Add another frame to enable multi-frame rollup"' : ''}>All Frames (${totalSceneFrames})</button>
@@ -1210,31 +621,31 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
         </div>
         <div class="bom-actions">
           <button type="button" class="bom-btn" data-action="export-csv">Export CSV</button>
-          <button type="button" class="bom-btn ${copiedFlash ? 'success' : ''}" data-action="copy-text">${copiedFlash ? '✓ Copied Order' : 'Copy Order Text'}</button>
+          <button type="button" class="bom-btn ${copiedFlash ? 'success' : ''}" data-action="copy-text">${copiedFlash ? '✓ Copied Order' : 'Copy Order'}</button>
           <button type="button" class="bom-btn" data-action="export-text">Download .txt</button>
           <button type="button" class="bom-btn close-btn" data-action="close" title="Close (Esc)">×</button>
         </div>
       </div>
 
       <div class="bom-kpis">
-        <div class="bom-kpi">
-          <div class="bom-kpi-label">1D Extrusion Stock</div>
+        <div class="bom-kpi kpi-blue">
+          <div class="bom-kpi-label">01 · Extrusion Stock</div>
           <div class="bom-kpi-val">${s.stockBarCount} bar${s.stockBarCount === 1 ? '' : 's'}</div>
           <div class="bom-kpi-sub">${s.extrusionPieceCount} cuts (${s.totalExtrusionMeters} m) · ${s.stockYieldPct}% yield</div>
         </div>
-        <div class="bom-kpi">
-          <div class="bom-kpi-label">2D Panel Sheets</div>
+        <div class="bom-kpi kpi-yellow">
+          <div class="bom-kpi-label">02 · Panel Sheets</div>
           <div class="bom-kpi-val">${s.sheetCount} sheet${s.sheetCount === 1 ? '' : 's'}</div>
           <div class="bom-kpi-sub">${s.activePanelCount} panels (${s.totalPanelAreaM2} m²)${s.unassignedPanelCount ? ` · ⚠ ${s.unassignedPanelCount} unassigned` : ''}</div>
         </div>
-        <div class="bom-kpi">
-          <div class="bom-kpi-label">Validated Joints</div>
-          <div class="bom-kpi-val">${jt.inner_brace + jt.insertion + jt.outer_brace} joints</div>
+        <div class="bom-kpi kpi-red">
+          <div class="bom-kpi-label">03 · Validated Joints</div>
+          <div class="bom-kpi-val">${jt.inner_brace + jt.insertion + jt.outer_brace}</div>
           <div class="bom-kpi-sub">${jt.inner_brace} inner · ${jt.insertion} insert · ${jt.outer_brace} outer</div>
         </div>
-        <div class="bom-kpi">
-          <div class="bom-kpi-label">Scope &amp; Status</div>
-          <div class="bom-kpi-val" style="font-size:13px;">${escapeHtml(scopeDesc)}</div>
+        <div class="bom-kpi kpi-ink">
+          <div class="bom-kpi-label">04 · Scope &amp; Status</div>
+          <div class="bom-kpi-val kpi-val-sm">${escapeHtml(scopeDesc)}</div>
           <div class="bom-kpi-sub">${bom.warnings.length ? `⚠ ${bom.warnings.length} warning(s)` : '✓ Ready for shop'}</div>
         </div>
       </div>

@@ -1,5 +1,6 @@
 // src/render/braceGeometry3d.js
 import * as THREE from 'three';
+import { createBitonalClashTexture, CLASH_RED, CLASH_YELLOW } from './clashPattern3d.js';
 
 function clearGroup(group) {
   while (group.children.length > 0) {
@@ -39,33 +40,48 @@ function makeWarningBlobTexture() {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
 
-  // Soft glowing red aura
-  const grad = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
-  grad.addColorStop(0, 'rgba(239, 68, 68, 0.96)');
-  grad.addColorStop(0.45, 'rgba(239, 68, 68, 0.58)');
-  grad.addColorStop(0.75, 'rgba(220, 38, 38, 0.22)');
-  grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
-  ctx.fillStyle = grad;
+  // Bitonal RED + YELLOW alternating striped circular warning badge (opaque, crisp black perimeter)
+  ctx.save();
   ctx.beginPath();
-  ctx.arc(64, 64, 62, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.arc(64, 64, 44, 0, Math.PI * 2);
+  ctx.clip();
 
-  // Solid red core badge with crisp border and bold exclamation mark
+  ctx.fillStyle = CLASH_YELLOW;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = CLASH_RED;
+  const stripeW = 16;
+  for (let offset = -128; offset < 256; offset += stripeW * 2) {
+    ctx.beginPath();
+    ctx.moveTo(offset, 0);
+    ctx.lineTo(offset + stripeW, 0);
+    ctx.lineTo(offset + stripeW - 128, 128);
+    ctx.lineTo(offset - 128, 128);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Crisp black perimeter
   ctx.beginPath();
-  ctx.arc(64, 64, 28, 0, Math.PI * 2);
-  ctx.fillStyle = '#dc2626';
-  ctx.fill();
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = '#fecaca';
+  ctx.arc(64, 64, 44, 0, Math.PI * 2);
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#111111';
   ctx.stroke();
 
+  // Solid black inner disc with crisp white "!" for instant readability
+  ctx.beginPath();
+  ctx.arc(64, 64, 21, 0, Math.PI * 2);
+  ctx.fillStyle = '#111111';
+  ctx.fill();
+
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 38px system-ui, sans-serif';
+  ctx.font = 'bold 32px "Helvetica Neue", Helvetica, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('!', 64, 66);
+  ctx.fillText('!', 64, 65);
 
   const tex = new THREE.CanvasTexture(canvas);
+  if ('colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -76,6 +92,8 @@ export function createBraceRenderer(scene) {
   scene.add(group, pairHighlightGroup);
 
   const warnBlobTex = makeWarningBlobTexture();
+  const clashStripeTex = createBitonalClashTexture({ repeatX: 2, repeatY: 2 });
+  const warnOrbTex = createBitonalClashTexture({ repeatX: 3, repeatY: 2 });
   const warnBlobSpriteMat = new THREE.SpriteMaterial({
     map: warnBlobTex,
     transparent: true,
@@ -87,20 +105,20 @@ export function createBraceRenderer(scene) {
     inner_brace: new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.45, roughness: 0.3 }),
     insertion: new THREE.MeshStandardMaterial({ color: 0xc084fc, metalness: 0.5, roughness: 0.28 }),
     outer_brace: new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.45, roughness: 0.3 }),
+    // Bitonal RED + YELLOW opaque stripes for colliding braces
     collision: new THREE.MeshStandardMaterial({
-      color: 0xef4444,
-      emissive: 0x7f1d1d,
-      emissiveIntensity: 0.7,
-      roughness: 0.25,
+      map: clashStripeTex,
+      roughness: 0.3,
+      metalness: 0.1,
     }),
     bolt: new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.4 }),
     highlight: new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.7, depthTest: false }),
+    // Less transparent bitonal RED + YELLOW orb for unconnected node warnings
     warnOrb: new THREE.MeshBasicMaterial({
-      color: 0xef4444,
+      map: warnOrbTex,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.88,
       depthTest: false,
-      depthWrite: false,
     }),
   };
   const outlineMat = new THREE.LineBasicMaterial({ color: 0x0f172a });
@@ -304,6 +322,8 @@ export function createBraceRenderer(scene) {
       clearGroup(group);
       clearGroup(pairHighlightGroup);
       warnBlobTex.dispose();
+      clashStripeTex.dispose();
+      warnOrbTex.dispose();
       warnBlobSpriteMat.dispose();
       Object.values(mats).forEach((m) => m.dispose());
       outlineMat.dispose();

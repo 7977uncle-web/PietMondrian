@@ -1,123 +1,6 @@
 // src/ui/contextMenu.js
 import { PANEL_MATERIALS } from '../core/panels.js';
 
-let stylesInjected = false;
-function injectStyles() {
-  if (stylesInjected) return;
-  stylesInjected = true;
-  const style = document.createElement('style');
-  style.textContent = `
-    .ctx-menu {
-      position: fixed;
-      z-index: 900;
-      min-width: 275px;
-      background: rgba(15, 23, 42, 0.96);
-      backdrop-filter: blur(8px);
-      border: 1px solid #38bdf8;
-      border-radius: 9px;
-      padding: 6px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-      color: #e2e8f0;
-      font-size: 12px;
-      user-select: none;
-    }
-    .ctx-menu.node-mode { border-color: #eab308; }
-    .ctx-menu.rail-mode { border-color: #f59e0b; }
-    .ctx-cut-actions {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-      padding: 4px 4px 2px;
-    }
-    .ctx-cut-actions .ctx-btn {
-      justify-content: center;
-      background: #1e293b;
-      border: 1px solid #334155;
-    }
-    .ctx-cut-input {
-      width: 82px;
-      background: #0f172a;
-      border: 1px solid #334155;
-      border-radius: 5px;
-      color: #f8fafc;
-      padding: 3px 6px;
-      font-size: 12px;
-    }
-    .ctx-menu.dragging { box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72); }
-    .ctx-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      padding: 5px 8px 6px;
-      border-bottom: 1px solid #263042;
-      margin-bottom: 5px;
-      font-weight: 600;
-      color: #f8fafc;
-      cursor: grab;
-      border-radius: 5px 5px 0 0;
-    }
-    .ctx-head:active { cursor: grabbing; }
-    .ctx-grip {
-      color: #64748b;
-      font-size: 11px;
-      letter-spacing: -1px;
-      margin-right: 4px;
-    }
-    .ctx-back {
-      background: transparent;
-      color: #7dd3fc;
-      padding: 2px 4px;
-      font-size: 11px;
-      cursor: pointer;
-    }
-    .ctx-back:hover { color: #fff; }
-    .ctx-btn {
-      width: 100%;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      text-align: left;
-      background: transparent;
-      color: #e2e8f0;
-      padding: 7px 9px;
-      border-radius: 6px;
-      font-size: 12px;
-    }
-    .ctx-btn:hover:not(:disabled) { background: #1e293b; color: #fff; }
-    .ctx-btn:disabled { opacity: 0.42; cursor: not-allowed; }
-    .ctx-btn.active { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); }
-    .ctx-btn.add:hover:not(:disabled) { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
-    .ctx-btn.del:hover:not(:disabled) { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
-    .ctx-sub { font-size: 11px; color: #94a3b8; font-family: ui-monospace, Consolas, monospace; }
-    .ctx-sep { height: 1px; background: #263042; margin: 5px 4px; }
-    .ctx-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 5px 8px;
-      border-radius: 6px;
-      font-size: 11px;
-      color: #cbd5e1;
-    }
-    .ctx-row.hoverable:hover { background: rgba(250, 204, 21, 0.14); color: #fef08a; }
-    .ctx-row select { width: auto; padding: 3px 6px; font-size: 11px; }
-    .ctx-pair-list { max-height: 240px; overflow-y: auto; }
-    .ctx-warn {
-      margin: 4px 4px 6px;
-      padding: 5px 8px;
-      border-radius: 6px;
-      background: rgba(239, 68, 68, 0.2);
-      border: 1px solid rgba(248, 113, 113, 0.55);
-      color: #fecaca;
-      font-size: 11px;
-    }
-  `;
-  document.head.appendChild(style);
-}
-
 function arePairsConnected(pairs) {
   if (!pairs || pairs.length === 0) return true;
   const ids = [...new Set(pairs.flatMap((pr) => [pr.edge1, pr.edge2]).filter(Boolean))];
@@ -223,8 +106,6 @@ export function mountContextMenu({
   onClearSelection,
   onClose,
 }) {
-  injectStyles();
-
   const el = document.createElement('div');
   el.className = 'ctx-menu';
   el.hidden = true;
@@ -396,13 +277,13 @@ export function mountContextMenu({
           <input id="ctx-cut-len" class="ctx-cut-input" type="number" min="20" step="1" value="${ctx.cutLen}" />
         </div>
         <div class="ctx-cut-actions">
-            <button type="button" class="ctx-btn" data-rail-trim="start">✂ Keep Start</button>
-            <button type="button" class="ctx-btn" data-rail-trim="end">✂ Keep End</button>
+            <button type="button" class="ctx-btn" data-rail-trim="start">Keep Start</button>
+            <button type="button" class="ctx-btn" data-rail-trim="end">Keep End</button>
           </div>
-          <div style="display:flex; justify-content:space-between; font-size:10px; color:#94a3b8; padding:4px 6px 2px;">
-            <span><span style="color:#4ade80;">■</span> Keep</span>
-            <span><span style="color:#ffffff;">■</span> Cut line</span>
-            <span><span style="color:#f87171;">■</span> Remove</span>
+          <div class="ctx-cut-legend">
+            <span><span style="color:var(--green);">■</span> Keep</span>
+            <span><span style="color:var(--ink);">■</span> Cut line</span>
+            <span><span style="color:var(--red);">■</span> Remove</span>
           </div>
       `;
     }
@@ -948,7 +829,7 @@ export function mountContextMenu({
   el.addEventListener('contextmenu', (e) => e.preventDefault());
 
   window.addEventListener('pointerdown', (e) => {
-    if (ctx && !el.contains(e.target)) close();
+    if (ctx && !el.contains(e.target) && !e.target.closest('.sw-select-menu')) close();
   });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') close();

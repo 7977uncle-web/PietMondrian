@@ -1,5 +1,6 @@
 // src/render/nodeTools3d.js
 import * as THREE from 'three';
+import { createBitonalClashTexture } from './clashPattern3d.js';
 
 function clearGroup(group) {
   while (group.children.length > 0) {
@@ -10,28 +11,28 @@ function clearGroup(group) {
   }
 }
 
-function makeDotTexture(fill, stroke, glow = false) {
+function makeDotTexture(fill, stroke, hovered = false) {
   const canvas = document.createElement('canvas');
   canvas.width = 96;
   canvas.height = 96;
   const ctx = canvas.getContext('2d');
 
-  if (glow) {
-    const grad = ctx.createRadialGradient(48, 48, 12, 48, 48, 46);
-    grad.addColorStop(0, 'rgba(250, 204, 21, 0.95)');
-    grad.addColorStop(0.55, 'rgba(250, 204, 21, 0.35)');
-    grad.addColorStop(1, 'rgba(250, 204, 21, 0)');
-    ctx.fillStyle = grad;
+  if (hovered) {
+    // Crisp outer perimeter ring on hover (keeps white-circle-with-black-perimeter identity)
     ctx.beginPath();
-    ctx.arc(48, 48, 46, 0, Math.PI * 2);
+    ctx.arc(48, 48, 36, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
   }
 
   ctx.beginPath();
-  ctx.arc(48, 48, glow ? 22 : 20, 0, Math.PI * 2);
+  ctx.arc(48, 48, hovered ? 24 : 21, 0, Math.PI * 2);
   ctx.fillStyle = fill;
   ctx.fill();
-  ctx.lineWidth = 7;
+  ctx.lineWidth = hovered ? 8 : 7;
   ctx.strokeStyle = stroke;
   ctx.stroke();
 
@@ -47,17 +48,18 @@ export function createNodeTools(scene) {
   const drawPreviewGroup = new THREE.Group();
   scene.add(nodeGroup, hoverIndicatorGroup, railHighlightGroup, drawPreviewGroup);
 
-  const idleTex = makeDotTexture('#38bdf8', '#0f172a', false);
-  const hoverTex = makeDotTexture('#fef08a', '#ca8a04', true);
+  // Node = White circle with crisp black perimeter
+  const idleTex = makeDotTexture('#ffffff', '#111111', false);
+  const hoverTex = makeDotTexture('#ffffff', '#111111', true);
 
   const idleDotMat = new THREE.SpriteMaterial({ map: idleTex, transparent: true, depthTest: false, depthWrite: false });
   const hoverDotMat = new THREE.SpriteMaterial({ map: hoverTex, transparent: true, depthTest: false, depthWrite: false });
 
-  // Floating 3D golden orb that appears right over the hovered node
+  // Subtle neutral ring orb on hovered node
   const hoverOrbMat = new THREE.MeshBasicMaterial({
-    color: 0xfacc15,
+    color: 0x111111,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.14,
     depthTest: false,
     depthWrite: false,
   });
@@ -68,18 +70,22 @@ export function createNodeTools(scene) {
 
   const invisibleHitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
 
-  const railDelMat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.55, depthWrite: false });
-  const railDelWire = new THREE.LineBasicMaterial({ color: 0xfca5a5 });
-  const railAddMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.52, depthWrite: false });
-  const railAddWire = new THREE.LineBasicMaterial({ color: 0x86efac });
+  // Rail tone = RED (add / delete rail preview)
+  const railDelMat = new THREE.MeshBasicMaterial({ color: 0x991b1b, transparent: true, opacity: 0.62, depthWrite: false });
+  const railDelWire = new THREE.LineBasicMaterial({ color: 0x111111 });
+  const railAddMat = new THREE.MeshBasicMaterial({ color: 0xe03c24, transparent: true, opacity: 0.58, depthWrite: false });
+  const railAddWire = new THREE.LineBasicMaterial({ color: 0x111111 });
 
-  const xyMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
-  const xyWire = new THREE.LineBasicMaterial({ color: 0x7dd3fc });
-  const boxValidMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.34, depthWrite: false });
-  const boxValidWire = new THREE.LineBasicMaterial({ color: 0x86efac });
-  const boxInvalidMat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.42, depthWrite: false });
-  const boxInvalidWire = new THREE.LineBasicMaterial({ color: 0xfca5a5 });
-  const anchorMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, depthTest: false });
+  const clashBoxTex = createBitonalClashTexture({ repeatX: 4, repeatY: 4 });
+
+  // Cell tone = BLUE (Add Cell XY & Z box preview); Invalid = bitonal RED+YELLOW stripes (less transparent)
+  const xyMat = new THREE.MeshBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
+  const xyWire = new THREE.LineBasicMaterial({ color: 0x1d4ed8 });
+  const boxValidMat = new THREE.MeshBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.28, depthWrite: false });
+  const boxValidWire = new THREE.LineBasicMaterial({ color: 0x111111 });
+  const boxInvalidMat = new THREE.MeshBasicMaterial({ map: clashBoxTex, transparent: true, opacity: 0.88 });
+  const boxInvalidWire = new THREE.LineBasicMaterial({ color: 0x111111 });
+  const anchorMat = new THREE.MeshBasicMaterial({ color: 0x111111, depthTest: false });
 
   let nodeHitMeshes = [];
   let nodeVisuals = new Map();
@@ -223,6 +229,7 @@ export function createNodeTools(scene) {
       clearGroup(drawPreviewGroup);
       idleTex.dispose();
       hoverTex.dispose();
+      clashBoxTex.dispose();
       [idleDotMat, hoverDotMat, hoverOrbMat, invisibleHitMat, railDelMat, railDelWire, railAddMat, railAddWire, xyMat, xyWire, boxValidMat, boxValidWire, boxInvalidMat, boxInvalidWire, anchorMat]
         .forEach((m) => m.dispose());
     },

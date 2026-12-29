@@ -5,9 +5,11 @@ import { calculatePanelCut, resolveOverlayLayouts } from '../core/panels.js';
 import { getCellFaceSpec } from '../core/cellSheets.js';
 import { createNodeTools } from './nodeTools3d.js';
 import { createBraceRenderer } from './braceGeometry3d.js';
+import { createBitonalClashTexture } from './clashPattern3d.js';
 
-const MOUNT_COLORS = { slot: 0x06b6d4, flush: 0x10b981, overlay: 0xa855f7 };
-const MOUNT_HEX = { slot: '#0891b2', flush: '#059669', overlay: '#7e22ce' };
+// Panel / Sheet tone = YELLOW (distinct shades for slot / flush / overlay)
+const MOUNT_COLORS = { slot: 0xd97706, flush: 0xeab308, overlay: 0xca8a04 };
+const MOUNT_HEX = { slot: '#d97706', flush: '#eab308', overlay: '#ca8a04' };
 const EPS = 0.01;
 const round1 = (n) => Math.round(n * 10) / 10;
 
@@ -137,7 +139,7 @@ export function mountViewport3D(
   } = {}
 ) {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x141821);
+  scene.background = new THREE.Color(0xeae8e2);
 
   const camera = new THREE.PerspectiveCamera(
     42,
@@ -156,12 +158,12 @@ export function mountViewport3D(
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
 
-  scene.add(new THREE.AmbientLight(0xffffff, 0.72));
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.1);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.05);
   keyLight.position.set(1400, 2000, 1600);
   scene.add(keyLight);
 
-  const fillLight = new THREE.DirectionalLight(0x9ec5ff, 0.45);
+  const fillLight = new THREE.DirectionalLight(0xdfe8f6, 0.5);
   fillLight.position.set(-1200, 700, -1000);
   scene.add(fillLight);
 
@@ -169,62 +171,76 @@ export function mountViewport3D(
   axes.position.set(0, 1, 0);
   scene.add(axes);
 
-  const edgeLineMat = new THREE.LineBasicMaterial({ color: 0x0f172a });
-  const panelEdgeMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 });
+  const edgeLineMat = new THREE.LineBasicMaterial({ color: 0x1c212b });
+  const panelEdgeMat = new THREE.LineBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.32 });
 
   const barMaterials = {
-    post: new THREE.MeshStandardMaterial({ color: 0xd8e0ea, metalness: 0.45, roughness: 0.35 }),
-    frame: new THREE.MeshStandardMaterial({ color: 0xc2ccd8, metalness: 0.45, roughness: 0.38 }),
-    partition: new THREE.MeshStandardMaterial({ color: 0x8da2be, metalness: 0.4, roughness: 0.42 }),
-    shared: new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.25, roughness: 0.3 }),
-    inactive: new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.35, roughness: 0.48 }),
+    post: new THREE.MeshStandardMaterial({ color: 0xbac3ce, metalness: 0.38, roughness: 0.36 }),
+    frame: new THREE.MeshStandardMaterial({ color: 0xa6b1bf, metalness: 0.38, roughness: 0.38 }),
+    partition: new THREE.MeshStandardMaterial({ color: 0x8794a5, metalness: 0.35, roughness: 0.42 }),
+    shared: new THREE.MeshStandardMaterial({ color: 0xeab308, metalness: 0.2, roughness: 0.32 }),
+    inactive: new THREE.MeshStandardMaterial({ color: 0x8c8a83, metalness: 0.25, roughness: 0.5 }),
   };
 
   const panelMaterials = {
-    slot: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.slot, transparent: true, opacity: 0.65, roughness: 0.35 }),
-    flush: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.flush, transparent: true, opacity: 0.65, roughness: 0.35 }),
-    overlay: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.overlay, transparent: true, opacity: 0.65, roughness: 0.35 }),
-    inactive: new THREE.MeshStandardMaterial({ color: 0x475569, transparent: true, opacity: 0.32, roughness: 0.45 }),
+    slot: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.slot, transparent: true, opacity: 0.58, roughness: 0.38 }),
+    flush: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.flush, transparent: true, opacity: 0.58, roughness: 0.38 }),
+    overlay: new THREE.MeshStandardMaterial({ color: MOUNT_COLORS.overlay, transparent: true, opacity: 0.58, roughness: 0.38 }),
+    inactive: new THREE.MeshStandardMaterial({ color: 0x6b6a64, transparent: true, opacity: 0.28, roughness: 0.48 }),
   };
 
   const handleMaterials = {
-    x: new THREE.MeshStandardMaterial({ color: 0xf87171, emissive: 0x7f1d1d, emissiveIntensity: 0.45, roughness: 0.3 }),
-    y: new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x14532d, emissiveIntensity: 0.45, roughness: 0.3 }),
-    z: new THREE.MeshStandardMaterial({ color: 0x60a5fa, emissive: 0x1e3a8a, emissiveIntensity: 0.45, roughness: 0.3 }),
-    active: new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xca8a04, emissiveIntensity: 0.65, roughness: 0.2 }),
+    x: new THREE.MeshStandardMaterial({ color: 0xe03c24, emissive: 0x6b1409, emissiveIntensity: 0.25, roughness: 0.3 }),
+    y: new THREE.MeshStandardMaterial({ color: 0x15803d, emissive: 0x0a3d1d, emissiveIntensity: 0.25, roughness: 0.3 }),
+    z: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, emissive: 0x0e256b, emissiveIntensity: 0.25, roughness: 0.3 }),
+    active: new THREE.MeshStandardMaterial({ color: 0xeab308, emissive: 0x856000, emissiveIntensity: 0.35, roughness: 0.2 }),
+  };
+  const railGizmoMaterials = {
+    x: new THREE.MeshStandardMaterial({ color: 0xe03c24, emissive: 0x8f1d0e, emissiveIntensity: 0.35, roughness: 0.28, depthTest: false, depthWrite: false }),
+    y: new THREE.MeshStandardMaterial({ color: 0x15803d, emissive: 0x0b4a22, emissiveIntensity: 0.35, roughness: 0.28, depthTest: false, depthWrite: false }),
+    z: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, emissive: 0x102d82, emissiveIntensity: 0.35, roughness: 0.28, depthTest: false, depthWrite: false }),
+    active: new THREE.MeshStandardMaterial({ color: 0xeab308, emissive: 0x856000, emissiveIntensity: 0.45, roughness: 0.2, depthTest: false, depthWrite: false }),
+    halo: new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.BackSide, depthTest: false, depthWrite: false }),
   };
   const invisibleHitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
 
-  const selectedCellMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.11, depthWrite: false });
-  const selectedWireMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+  const selectedCellMat = new THREE.MeshBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.14, depthWrite: false });
+  const selectedWireMat = new THREE.LineBasicMaterial({ color: 0x1d4ed8 });
   const selectedPanelMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0284c7,
-    emissiveIntensity: 0.45,
+    color: 0xeab308,
+    emissive: 0xa16207,
+    emissiveIntensity: 0.35,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.78,
     roughness: 0.3,
     side: THREE.DoubleSide,
   });
   const selectedRailMat = new THREE.MeshStandardMaterial({
-  color: 0xfacc15,
-  emissive: 0xca8a04,
-  emissiveIntensity: 0.65,
-  roughness: 0.25,
-});
-  const selectedPanelWire = new THREE.LineBasicMaterial({ color: 0xfef08a });
-  const mergeCellMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.26, depthWrite: false });
-  const mergeCellWire = new THREE.LineBasicMaterial({ color: 0x86efac });
+    color: 0xe03c24,
+    emissive: 0x7f1d1d,
+    emissiveIntensity: 0.4,
+    roughness: 0.25,
+  });
+  const selectedPanelWire = new THREE.LineBasicMaterial({ color: 0x111111 });
+  // Merge Cell preview = BLUE
+  const mergeCellMat = new THREE.MeshBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.28, depthWrite: false });
+  const mergeCellWire = new THREE.LineBasicMaterial({ color: 0x111111 });
 
-  const previewValidMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false });
-  const previewInvalidMat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false });
-  const previewValidWire = new THREE.LineBasicMaterial({ color: 0xfde047 });
-  const previewInvalidWire = new THREE.LineBasicMaterial({ color: 0xfca5a5 });
+  // Bitonal RED + YELLOW diagonal stripe textures for clashes & invalid previews (less transparent)
+  const clashPlaneTex = createBitonalClashTexture({ repeatX: 5, repeatY: 5 });
+  const clashPanelTex = createBitonalClashTexture({ repeatX: 4, repeatY: 4 });
 
-  const faceAddMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false });
-  const faceDelMat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false });
-  const faceAddWire = new THREE.LineBasicMaterial({ color: 0x86efac });
-  const faceDelWire = new THREE.LineBasicMaterial({ color: 0xfca5a5 });
+  // Split Cell guide plane = BLUE (valid) / RED+YELLOW striped (invalid)
+  const previewValidMat = new THREE.MeshBasicMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.36, side: THREE.DoubleSide, depthWrite: false });
+  const previewInvalidMat = new THREE.MeshBasicMaterial({ map: clashPlaneTex, transparent: true, opacity: 0.88, side: THREE.DoubleSide });
+  const previewValidWire = new THREE.LineBasicMaterial({ color: 0x111111 });
+  const previewInvalidWire = new THREE.LineBasicMaterial({ color: 0x111111 });
+
+  // Add / Delete Sheet opening preview = YELLOW (add) / RED (delete)
+  const faceAddMat = new THREE.MeshBasicMaterial({ color: 0xeab308, transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false });
+  const faceDelMat = new THREE.MeshBasicMaterial({ color: 0xe03c24, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false });
+  const faceAddWire = new THREE.LineBasicMaterial({ color: 0x111111 });
+  const faceDelWire = new THREE.LineBasicMaterial({ color: 0x111111 });
 
   const otherNodeMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8 });
   const otherNodeSnapMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
@@ -254,31 +270,38 @@ export function mountViewport3D(
   let activeExtrudePayload = null;
 
   const extrudeHandleMat = new THREE.MeshBasicMaterial({
-    color: 0x06b6d4,
+    color: 0x1d4ed8,
     depthTest: false,
     transparent: true,
     opacity: 0.92,
   });
-  const extrudePreviewValidMat = new THREE.MeshBasicMaterial({
-    color: 0x06b6d4,
+  // Extrude Rail -> Panel = YELLOW; Extrude Panel -> Cell = BLUE
+  const extrudePanelValidMat = new THREE.MeshBasicMaterial({
+    color: 0xeab308,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.4,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const extrudePreviewValidMat = new THREE.MeshBasicMaterial({
+    color: 0x1d4ed8,
+    transparent: true,
+    opacity: 0.26,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
   const extrudePreviewInvalidMat = new THREE.MeshBasicMaterial({
-    color: 0xef4444,
+    map: clashPlaneTex,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.88,
     side: THREE.DoubleSide,
-    depthWrite: false,
   });
-  const extrudeWireValidMat = new THREE.LineBasicMaterial({ color: 0x22d3ee });
-  const extrudeWireInvalidMat = new THREE.LineBasicMaterial({ color: 0xf87171 });
+  const extrudeWireValidMat = new THREE.LineBasicMaterial({ color: 0x111111 });
+  const extrudeWireInvalidMat = new THREE.LineBasicMaterial({ color: 0x111111 });
   const extrudeGhostRailMat = new THREE.MeshBasicMaterial({
-    color: 0x67e8f9,
+    color: 0xe03c24,
     transparent: true,
-    opacity: 0.5,
+    opacity: 0.58,
     depthWrite: false,
   });
 
@@ -316,8 +339,8 @@ export function mountViewport3D(
   const marqueeEl = document.createElement('div');
   Object.assign(marqueeEl.style, {
     position: 'fixed',
-    border: '1.5px solid #38bdf8',
-    background: 'rgba(56, 189, 248, 0.16)',
+    border: '1px solid #1d4ed8',
+    background: 'rgba(29, 78, 216, 0.12)',
     pointerEvents: 'none',
     zIndex: '999',
     display: 'none',
@@ -389,7 +412,7 @@ export function mountViewport3D(
     const wb = computeWorldBounds();
     const span = Math.max(wb.maxX - wb.minX, wb.maxZ - wb.minZ, 600);
     const size = Math.ceil((span * 2.6) / 200) * 200;
-    gridHelper = new THREE.GridHelper(size, 24, 0x3b475c, 0x232a38);
+    gridHelper = new THREE.GridHelper(size, 24, 0xbab7ac, 0xd8d5cc);
     gridHelper.position.set((wb.minX + wb.maxX) / 2, 0, (wb.minZ + wb.maxZ) / 2);
     scene.add(gridHelper);
   }
@@ -475,7 +498,7 @@ export function mountViewport3D(
     if (hoveredRailGizmoAxis === nextAxis) return;
     hoveredRailGizmoAxis = nextAxis;
     for (const [axis, entry] of railGizmoVisuals.entries()) {
-      const mat = axis === hoveredRailGizmoAxis ? handleMaterials.active : handleMaterials[axis];
+      const mat = axis === hoveredRailGizmoAxis ? railGizmoMaterials.active : railGizmoMaterials[axis];
       entry.shaft.material = mat;
       entry.cone.material = mat;
     }
@@ -498,10 +521,12 @@ export function mountViewport3D(
 
     railGizmoGroup.position.copy(selectedRailMidpoint);
 
-    // Center hub sphere
-    const hub = new THREE.Mesh(new THREE.SphereGeometry(shaftR * 1.6, 12, 12), handleMaterials.active);
-    hub.renderOrder = 30;
-    railGizmoGroup.add(hub);
+    // Center hub sphere (always visible on top of rail with crisp white halo)
+    const hubHalo = new THREE.Mesh(new THREE.SphereGeometry(shaftR * 1.9, 12, 12), railGizmoMaterials.halo);
+    hubHalo.renderOrder = 39;
+    const hub = new THREE.Mesh(new THREE.SphereGeometry(shaftR * 1.6, 12, 12), railGizmoMaterials.active);
+    hub.renderOrder = 40;
+    railGizmoGroup.add(hubHalo, hub);
 
     const defs = [
       { axis: 'x', dir: [1, 0, 0] },
@@ -510,17 +535,31 @@ export function mountViewport3D(
     ];
 
     for (const def of defs) {
-      const mat = def.axis === hoveredRailGizmoAxis ? handleMaterials.active : handleMaterials[def.axis];
+      const mat = def.axis === hoveredRailGizmoAxis ? railGizmoMaterials.active : railGizmoMaterials[def.axis];
       const arrow = new THREE.Group();
       arrow.quaternion.setFromUnitVectors(up, new THREE.Vector3(...def.dir));
 
+      const shaftHalo = new THREE.Mesh(
+        new THREE.CylinderGeometry(shaftR + 1.8, shaftR + 1.8, shaftLen + 1.5, 12),
+        railGizmoMaterials.halo
+      );
+      shaftHalo.position.y = shaftLen / 2;
+      shaftHalo.renderOrder = 39;
+
       const shaft = new THREE.Mesh(new THREE.CylinderGeometry(shaftR, shaftR, shaftLen, 12), mat);
       shaft.position.y = shaftLen / 2;
-      shaft.renderOrder = 30;
+      shaft.renderOrder = 40;
+
+      const coneHalo = new THREE.Mesh(
+        new THREE.ConeGeometry(coneR + 2.2, coneLen + 3.2, 16),
+        railGizmoMaterials.halo
+      );
+      coneHalo.position.y = shaftLen + coneLen / 2;
+      coneHalo.renderOrder = 39;
 
       const cone = new THREE.Mesh(new THREE.ConeGeometry(coneR, coneLen, 16), mat);
       cone.position.y = shaftLen + coneLen / 2;
-      cone.renderOrder = 30;
+      cone.renderOrder = 40;
 
       const totalLen = shaftLen + coneLen;
       const hitMesh = new THREE.Mesh(
@@ -530,7 +569,7 @@ export function mountViewport3D(
       hitMesh.position.y = totalLen / 2;
       hitMesh.userData = { kind: 'rail-gizmo', axis: def.axis };
 
-      arrow.add(shaft, cone, hitMesh);
+      arrow.add(shaftHalo, coneHalo, shaft, cone, hitMesh);
       railGizmoGroup.add(arrow);
       railGizmoHitMeshes.push(hitMesh);
       railGizmoVisuals.set(def.axis, { shaft, cone });
@@ -715,7 +754,7 @@ export function mountViewport3D(
     const sheetGeo = new THREE.BoxGeometry(...dims);
     const sheetMesh = new THREE.Mesh(
       sheetGeo,
-      valid ? extrudePreviewValidMat : extrudePreviewInvalidMat
+      valid ? extrudePanelValidMat : extrudePreviewInvalidMat
     );
     sheetMesh.position.set(center.x, center.y, center.z);
     sheetMesh.add(
@@ -904,12 +943,12 @@ export function mountViewport3D(
 
       // Name badge floating above each inactive object
       const cv = makeBadgeCanvas(
-        220, 68, 16,
-        'rgba(15, 23, 42, 0.88)',
-        '#64748b',
+        220, 68, 0,
+        '#ffffff',
+        '#111111',
         obj.name,
-        'bold 30px system-ui, sans-serif',
-        '#cbd5e1'
+        'bold 30px "Helvetica Neue", Helvetica, sans-serif',
+        '#111111'
       );
       const sp = makeSprite(cv, 96, 18);
       sp.position.set(topo.bounds.width / 2, topo.bounds.height + 36, topo.bounds.depth / 2);
@@ -990,12 +1029,12 @@ export function mountViewport3D(
       const isSel = cell.id === selectedCellId;
       const txt = cell.label || cell.id;
       const cv = makeBadgeCanvas(
-        128, 88, 34,
-        isSel ? 'rgba(2, 132, 199, 0.96)' : 'rgba(15, 23, 42, 0.82)',
-        isSel ? '#7dd3fc' : '#475569',
+        128, 88, 0,
+        isSel ? '#1d4ed8' : '#eef3fe',
+        '#111111',
         txt,
-        `bold ${txt.length > 3 ? 32 : 40}px system-ui, sans-serif`,
-        '#f8fafc'
+        `bold ${txt.length > 3 ? 32 : 40}px "Helvetica Neue", Helvetica, sans-serif`,
+        isSel ? '#ffffff' : '#111111'
       );
       const sp = makeSprite(cv, cellBadgeW, 20);
       sp.position.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2);
@@ -1009,11 +1048,12 @@ export function mountViewport3D(
         const isSel = panel.id === selectedPanelId;
         const txt = panel.label || panel.id;
         const cv = makeBadgeCanvas(
-          128, 88, 14,
-          isSel ? 'rgba(202, 138, 4, 0.96)' : (MOUNT_HEX[panel.mount] || '#475569'),
-          isSel ? '#fef08a' : '#e2e8f0',
+          128, 88, 0,
+          isSel ? '#eab308' : '#fefbe8',
+          '#111111',
           txt,
-          `bold ${txt.length > 3 ? 32 : 40}px system-ui, sans-serif`
+          `bold ${txt.length > 3 ? 32 : 40}px "Helvetica Neue", Helvetica, sans-serif`,
+          '#111111'
         );
         const sp = makeSprite(cv, panelBadgeW, 20);
         sp.position.set(cx, cy, cz);
@@ -1032,13 +1072,13 @@ export function mountViewport3D(
         const cx = (b.x0 + b.x1) / 2;
         const cy = (b.y0 + b.y1) / 2;
         const cz = (b.z0 + b.z1) / 2;
-        const font = 'bold 34px ui-monospace, Consolas, monospace';
+        const font = 'bold 34px "Helvetica Neue", Helvetica, sans-serif';
 
-        const wSp = makeSprite(makeBadgeCanvas(240, 72, 16, 'rgba(15, 23, 42, 0.92)', '#f87171', `W ${cw}`, font), dimBadgeW, 25);
+        const wSp = makeSprite(makeBadgeCanvas(240, 72, 0, '#eef3fe', '#111111', `W ${cw}`, font, '#111111'), dimBadgeW, 25);
         wSp.position.set(cx, b.y1 + p * 0.65, b.z1 + p * 0.65);
-        const hSp = makeSprite(makeBadgeCanvas(240, 72, 16, 'rgba(15, 23, 42, 0.92)', '#4ade80', `H ${ch}`, font), dimBadgeW, 25);
+        const hSp = makeSprite(makeBadgeCanvas(240, 72, 0, '#eef3fe', '#111111', `H ${ch}`, font, '#111111'), dimBadgeW, 25);
         hSp.position.set(b.x0 - p * 0.75, cy, b.z1 + p * 0.65);
-        const dSp = makeSprite(makeBadgeCanvas(240, 72, 16, 'rgba(15, 23, 42, 0.92)', '#60a5fa', `D ${cd}`, font), dimBadgeW, 25);
+        const dSp = makeSprite(makeBadgeCanvas(240, 72, 0, '#eef3fe', '#111111', `D ${cd}`, font, '#111111'), dimBadgeW, 25);
         dSp.position.set(b.x1 + p * 0.75, b.y1 + p * 0.65, cz);
 
         dimLabelGroup.add(wSp, hSp, dSp);
@@ -1254,12 +1294,11 @@ export function mountViewport3D(
       let mat = panelMaterials[panel.mount] || panelMaterials.flush;
       if (isClash) {
         mat = new THREE.MeshStandardMaterial({
-          color: 0xef4444,
-          emissive: 0x7f1d1d,
-          emissiveIntensity: 0.45,
+          map: clashPanelTex,
           transparent: true,
-          opacity: 0.72,
+          opacity: 0.94,
           roughness: 0.35,
+          metalness: 0.05,
         });
       } else if (cut.category !== 'unassigned') {
         const isXray = panelMaterials.flush.opacity < 0.4;
@@ -1716,7 +1755,12 @@ export function mountViewport3D(
       setHoveredRailGizmo(axis);
       controls.enabled = false;
       renderer.domElement.style.cursor = 'grabbing';
-      onDragRailsStart?.(dragState.edgeIds);
+      onDragRailsStart?.({
+        edgeIds: dragState.edgeIds,
+        axis: dragState.axis,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
       return;
     }
   }
@@ -1732,7 +1776,14 @@ export function mountViewport3D(
         setHoveredHandle(key);
         controls.enabled = false;
         renderer.domElement.style.cursor = 'grabbing';
-        onDragCellFaceStart?.();
+        onDragCellFaceStart?.({
+          cellId,
+          axis,
+          side,
+          startCoord: coord,
+          clientX: e.clientX,
+          clientY: e.clientY,
+        });
         return;
       }
     }
@@ -1823,6 +1874,8 @@ export function mountViewport3D(
         edgeIds: dragState.edgeIds,
         axis: dragState.axis,
         delta,
+        clientX: e.clientX,
+        clientY: e.clientY,
       });
     } else if (dragState.type === 'extrude-rail' && activeExtrudePayload) {
       const step = Math.max(1, Number(getSnapMm?.()) || 1);
@@ -1850,6 +1903,9 @@ export function mountViewport3D(
             axis: dragState.axis,
             side: dragState.side,
             rawCoord: dragState.startCoord + delta,
+            delta,
+            clientX: e.clientX,
+            clientY: e.clientY,
           });
         } else {
           const rawRatio = (dragState.startCoord + delta - dragState.minBound) / (dragState.maxBound - dragState.minBound);
@@ -2090,9 +2146,9 @@ setHoveredRailGizmo(null);
       setHoveredHandle(null);
       setHoveredGizmo(null);
       setHoveredRailGizmo(null);
-      if (dragType === 'handle') onDragCellFaceEnd?.();
+      if (dragType === 'handle') onDragCellFaceEnd?.({ clientX: e.clientX, clientY: e.clientY });
       else if (dragType === 'obj-move') onMoveObjectEnd?.();
-      else if (dragType === 'rail-move') onDragRailsEnd?.();
+      else if (dragType === 'rail-move') onDragRailsEnd?.({ clientX: e.clientX, clientY: e.clientY });
       else if (dragType === 'extrude-rail') {
    const payload = activeExtrudePayload;
    activeExtrudePayload = null;
@@ -2335,14 +2391,15 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
 
     cutPreviewGroup.position.copy(activeRoot.position);
 
-    const keepMesh = makeAxisBox(edge, a, b, keepLo, keepHi, size, 4, 0x22c55e, 0.58, 20);
+    // Rail cut preview = RED tone (dark ink kept, bold red removed, black cut line)
+    const keepMesh = makeAxisBox(edge, a, b, keepLo, keepHi, size, 4, 0x333333, 0.45, 20);
     if (keepMesh) cutPreviewGroup.add(keepMesh);
 
-    const cutMesh = makeAxisBox(edge, a, b, cutLo, cutHi, size, 4, 0xef4444, 0.65, 20);
+    const cutMesh = makeAxisBox(edge, a, b, cutLo, cutHi, size, 4, 0xe03c24, 0.72, 20);
     if (cutMesh) cutPreviewGroup.add(cutMesh);
 
     if (cutHi - cutLo > 0.5) {
-      const cutMarker = makeAxisBox(edge, a, b, cutPos - 2, cutPos + 2, size, 12, 0xffffff, 0.95, 21);
+      const cutMarker = makeAxisBox(edge, a, b, cutPos - 2, cutPos + 2, size, 12, 0x111111, 0.98, 21);
       if (cutMarker) cutPreviewGroup.add(cutMarker);
     }
   }
@@ -2368,15 +2425,15 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
 
     cutPreviewGroup.position.copy(activeRoot.position);
 
-    // Highlight measured span from -Axis to the new node
-    const spanMesh = makeAxisBox(edge, a, b, loVal, posVal, size, 4, 0x38bdf8, 0.35, 20);
+    // Rail tone = RED measured span from -Axis to the new node
+    const spanMesh = makeAxisBox(edge, a, b, loVal, posVal, size, 4, 0xe03c24, 0.45, 20);
     if (spanMesh) cutPreviewGroup.add(spanMesh);
 
-    // Bright cyan collar + white center line at the exact node position
-    const collar = makeAxisBox(edge, a, b, posVal - 3, posVal + 3, size, 14, 0x38bdf8, 0.9, 21);
+    // Node tone = BLACK perimeter collar + WHITE center at the exact node position
+    const collar = makeAxisBox(edge, a, b, posVal - 3.5, posVal + 3.5, size, 14, 0x111111, 0.95, 21);
     if (collar) cutPreviewGroup.add(collar);
 
-    const core = makeAxisBox(edge, a, b, posVal - 1.5, posVal + 1.5, size, 16, 0xffffff, 0.98, 22);
+    const core = makeAxisBox(edge, a, b, posVal - 1.8, posVal + 1.8, size, 16, 0xffffff, 0.98, 22);
     if (core) cutPreviewGroup.add(core);
   }
   
@@ -2420,7 +2477,17 @@ if (panelGroup.visible && panelMeshes.length > 0 && onPickPanel) {
       rebuildExtrudeGizmo();
     },
 
-previewRailDrawLength(lengthMm) {
+    finishActiveDrag() {
+      if (!dragState) return;
+      dragState = null;
+      liveSnapRingPos = null;
+      controls.enabled = true;
+      renderer.domElement.style.cursor = 'grab';
+      setHoveredHandle(null);
+      setHoveredGizmo(null);
+      setHoveredRailGizmo(null);
+    },
+    previewRailDrawLength(lengthMm) {
       if (!railDrawSession || !railDrawSession.railSpec) return;
       const num = Number(lengthMm);
       if (!Number.isFinite(num) || num <= 0) return;

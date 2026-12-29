@@ -53,186 +53,98 @@ import { validatePanelsAndBraces, getPanelSlotBlockers } from './core/panels.js'
 import { mountPanelInspector } from './ui/panelInspector.js';
 import { mountRailInspector, mountRailLengthPrompt } from './ui/railInspector.js';
 import { mountBomPanel } from './ui/bomPanel.js';
+import { installCustomSelects } from './ui/customSelect.js';
 
-const extraStyle = document.createElement('style');
-extraStyle.textContent = `
-  .view-tabs {
-    position: absolute;
-    top: 10px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 600;
-    display: flex;
-    gap: 4px;
-    padding: 4px;
-    border-radius: 9px;
-    background: rgba(15, 23, 42, 0.92);
-    border: 1px solid #334155;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(6px);
-  }
-  .view-tab {
-    padding: 5px 12px;
-    border-radius: 6px;
-    border: none;
-    background: transparent;
-    color: #94a3b8;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .view-tab:hover { color: #f8fafc; }
-  .view-tab.active { background: #0284c7; color: #ffffff; }
-
-  .object-bar {
-    position: absolute;
-    top: 52px;
-    left: 12px;
-    z-index: 440;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    max-width: calc(100% - 260px);
-    padding: 6px 8px;
-    border-radius: 9px;
-    background: rgba(15, 23, 42, 0.9);
-    border: 1px solid #334155;
-    backdrop-filter: blur(6px);
-    font-size: 11px;
-    color: #cbd5e1;
-  }
-  .obj-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 4px 8px;
-    border-radius: 6px;
-    border: 1px solid #334155;
-    background: #1e293b;
-    color: #cbd5e1;
-    font-size: 11px;
-    cursor: pointer;
-  }
-  .obj-chip:hover { color: #fff; border-color: #64748b; }
-  .obj-chip.active {
-    background: rgba(2, 132, 199, 0.32);
-    border-color: #38bdf8;
-    color: #f8fafc;
-    font-weight: 600;
-  }
-  .obj-chip-del {
-    color: #94a3b8;
-    font-weight: 700;
-    padding: 0 2px;
-    border-radius: 3px;
-  }
-  .obj-chip-del:hover { color: #fca5a5; background: rgba(239, 68, 68, 0.25); }
-  .obj-sep { width: 1px; height: 18px; background: #334155; margin: 0 2px; }
-  .obj-tool-btn {
-    padding: 4px 9px;
-    border-radius: 6px;
-    border: 1px solid #334155;
-    background: #1e293b;
-    color: #e2e8f0;
-    font-size: 11px;
-    cursor: pointer;
-  }
-  .obj-tool-btn:hover:not(:disabled) { background: #293548; color: #fff; }
-  .obj-tool-btn:disabled { opacity: 0.42; cursor: not-allowed; }
-  .obj-tool-btn.active {
-    background: #ca8a04;
-    border-color: #facc15;
-    color: #fff;
-    font-weight: 600;
-  }
-  .obj-tool-btn.snap.active {
-    background: #059669;
-    border-color: #34d399;
-    color: #fff;
-  }
-  .obj-pos {
-    font-family: ui-monospace, Consolas, monospace;
-    font-size: 11px;
-    color: #94a3b8;
-    padding-left: 2px;
-  }
-
-  .editor2d-layer {
-    position: absolute;
-    inset: 0;
-    z-index: 500;
-  }
-  .editor2d-layer[hidden] { display: none; }
-
-  .floating-warn-banner {
-    position: absolute;
-    top: 98px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 450;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    max-width: min(640px, calc(100% - 32px));
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: rgba(127, 29, 29, 0.94);
-    border: 1px solid #f87171;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
-    color: #fee2e2;
-    font-size: 12px;
-    line-height: 1.35;
-    backdrop-filter: blur(6px);
-  }
-  .floating-warn-banner[hidden] { display: none; }
-  .floating-warn-text { flex: 1; }
-  .floating-warn-text strong { color: #ffffff; }
-  .floating-warn-fix {
-    flex-shrink: 0;
-    background: #ef4444;
-    color: #ffffff;
-    border: 1px solid #fca5a5;
-    border-radius: 6px;
-    padding: 5px 10px;
-    font-size: 11px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .floating-warn-fix:hover { background: #dc2626; }
-`;
-document.head.appendChild(extraStyle);
+installCustomSelects();
+import { mountDragDeltaHud } from './ui/dragDeltaHud.js';
 
 const app = document.querySelector('#app') || document.body;
 app.innerHTML = `
-  <div class="layout">
-    <div class="viewport-wrap">
-      <div id="viewport"></div>
-      <div id="editor2d-layer" class="editor2d-layer" hidden></div>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand-cell">
+        <div class="brand-mark" aria-hidden="true">
+          <span class="bm-red"></span>
+          <span class="bm-blue"></span>
+          <span class="bm-yellow"></span>
+        </div>
+        <span class="brand-title">PietMondrian</span>
+      </div>
       <div id="view-tabs" class="view-tabs">
         <button type="button" class="view-tab active" data-view="3d">3D Studio</button>
-        <button type="button" class="view-tab" data-view="2d">2D Object Builder</button>
+        <button type="button" class="view-tab" data-view="2d">2D Builder</button>
       </div>
       <div id="object-bar" class="object-bar"></div>
-      <div id="pick-pill" class="pick-pill">Right-click rail/node: Add/Delete Sheets &amp; Braces · Right-click cell: Merge &amp; Face Connections · Ctrl+B: BOM</div>
-      <div id="floating-warn-banner" class="floating-warn-banner" hidden>
-        <div id="floating-warn-text" class="floating-warn-text"></div>
-        <button id="floating-warn-fix" type="button" class="floating-warn-fix" hidden>Auto-Fix Nodes</button>
+      <button type="button" id="btn-open-bom" class="top-bom-btn" title="Open Workshop BOM &amp; Cut List (Ctrl+B)">
+        <span>BOM &amp; Cut List</span>
+        <span class="top-bom-kbd">Ctrl+B</span>
+      </button>
+    </header>
+
+    <div class="workspace-grid">
+      <div class="studio-column">
+        <div class="viewport-wrap">
+          <div id="viewport"></div>
+          <div id="editor2d-layer" class="editor2d-layer" hidden></div>
+          <div id="floating-warn-banner" class="floating-warn-banner" hidden>
+            <div class="floating-warn-stripe" aria-hidden="true"></div>
+            <div class="floating-warn-row">
+              <span class="floating-warn-tag"><span>Clash</span></span>
+              <div id="floating-warn-text" class="floating-warn-text"></div>
+              <button id="floating-warn-fix" type="button" class="floating-warn-fix" hidden>Auto-Fix Nodes</button>
+            </div>
+          </div>
+          <div id="floating-hud" class="floating-hud"></div>
+        </div>
+        <footer class="status-bar">
+          <div id="pick-pill" class="status-cell status-msg">Right-click rail/node: Add/Delete Sheets &amp; Braces · Right-click cell: Merge &amp; Face Connections</div>
+          <div id="obj-coords" class="status-cell status-coords">X 0 · Y 0 · Z 0</div>
+          <div class="status-cell status-hint">Click: Select · Move: Drag X/Y/Z · Snap: Align Nodes · Dbl-Click: Clear</div>
+        </footer>
       </div>
-      <div id="floating-hud" class="floating-hud"></div>
-      <div class="hud-hint">Click any object to select &nbsp;|&nbsp; Move Object: drag X/Y/Z arrows &nbsp;|&nbsp; Snap Node → Node: align frames exactly</div>
+      <div id="sidebar-resizer" class="sidebar-resizer" title="Drag to resize · Double-click to reset width"></div>
+      <aside id="sidebar" class="sidebar"></aside>
     </div>
-    <aside id="sidebar" class="sidebar"></aside>
   </div>
 `;
 
 const pickPill = document.querySelector('#pick-pill');
+const objCoordsEl = document.querySelector('#obj-coords');
 const objectBar = document.querySelector('#object-bar');
+const topBomBtn = document.querySelector('#btn-open-bom');
 const editor2dLayer = document.querySelector('#editor2d-layer');
 const viewTabBtns = document.querySelectorAll('#view-tabs [data-view]');
 const floatingWarnBanner = document.querySelector('#floating-warn-banner');
 const floatingWarnText = document.querySelector('#floating-warn-text');
 const floatingWarnFixBtn = document.querySelector('#floating-warn-fix');
+const sidebarEl = document.querySelector('#sidebar');
+const sidebarResizer = document.querySelector('#sidebar-resizer');
+
+// Drag-resize handle for sidebar (260px – 520px)
+if (sidebarResizer && sidebarEl) {
+  let resizing = false;
+  sidebarResizer.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || sidebarEl.classList.contains('is-collapsed')) return;
+    e.preventDefault();
+    resizing = true;
+    sidebarResizer.classList.add('is-dragging');
+    document.body.style.cursor = 'col-resize';
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!resizing) return;
+    const nextW = Math.max(260, Math.min(520, window.innerWidth - e.clientX));
+    sidebarEl.style.width = `${nextW}px`;
+  });
+  window.addEventListener('pointerup', () => {
+    if (!resizing) return;
+    resizing = false;
+    sidebarResizer.classList.remove('is-dragging');
+    document.body.style.cursor = '';
+  });
+  sidebarResizer.addEventListener('dblclick', () => {
+    sidebarEl.style.width = '';
+  });
+}
 
 function makeHudMovable(el) {
   if (!el) return;
@@ -240,6 +152,7 @@ function makeHudMovable(el) {
   el.title = 'Drag empty area to move';
 
   el.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
     if (e.button !== 0) return;
     if (e.target.closest('button, input, select, option, label, a')) return;
     const parent = el.offsetParent || document.body;
@@ -247,15 +160,17 @@ function makeHudMovable(el) {
     const rect = el.getBoundingClientRect();
 
     e.preventDefault();
-    e.stopPropagation();
     el.style.right = 'auto';
     el.style.bottom = 'auto';
     el.style.left = `${rect.left - pRect.left}px`;
     el.style.top = `${rect.top - pRect.top}px`;
+    el.dataset.userDragged = '1';
     el.style.cursor = 'grabbing';
 
     drag = { offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top, parent };
   });
+  el.addEventListener('dblclick', (e) => e.stopPropagation());
+  el.addEventListener('keydown', (e) => e.stopPropagation());
 
   window.addEventListener('pointermove', (e) => {
     if (!drag) return;
@@ -316,9 +231,36 @@ const state = {
 let dragSession = null;
 let moveSession = null;
 let railDragSession = null;
+let quickMoveCtx = null; // Post-drag / click-arrow pinned numeric move session
 let clipboard = null; // { kind: 'rails', specs: [...] } | { kind: 'object', name, topology }
 let railLengthBuffer = '';
 let isAddingRail = false;
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
+}
+
+function parseTypedDelta(rawText, defaultSign = 1) {
+  const s = String(rawText ?? '').trim();
+  if (!s || s === '+' || s === '-' || s === '.' || s === '+.' || s === '-.') return null;
+  const val = Number(s);
+  if (!Number.isFinite(val)) return null;
+  if (s.startsWith('+') || s.startsWith('-')) return round1(val);
+  return round1(Math.abs(val) * (defaultSign < 0 ? -1 : 1));
+}
+
+function formatCellClearDim(topology, cellId, axis) {
+  const cell = topology?.cells?.find((c) => c.id === cellId);
+  if (!cell) return '';
+  const letter = axis === 'x' ? 'W' : axis === 'y' ? 'H' : 'D';
+  const clear = round1(cell.bounds[`${axis}1`] - cell.bounds[`${axis}0`] - topology.profile);
+  return `${letter} ${clear} mm`;
+}
+
+function clearQuickMove() {
+  quickMoveCtx = null;
+  dragDeltaHud?.hide();
+}
 
 function getActiveObject() {
   return state.objects.find((o) => o.id === state.activeObjectId) || state.objects[0];
@@ -368,6 +310,7 @@ function pushHistory(snapshot) {
 }
 
 function runEdit(mutator) {
+  clearQuickMove();
   const active = getActiveObject();
   const draft = cloneTopology(active.topology);
   try {
@@ -395,6 +338,7 @@ function setSplitGuideVisible(visible) {
 function selectActiveObject(objectId) {
   const target = state.objects.find((o) => o.id === objectId);
   if (!target || target.id === state.activeObjectId) return;
+  clearQuickMove();
   contextMenu.close();
   viewport.cancelAddCellDraw(true);
   viewport.cancelAddRailDraw(true);
@@ -434,31 +378,39 @@ function renderObjectBar() {
   const pos = active.offset;
 
   objectBar.innerHTML = `
-    ${state.objects
-      .map(
-        (o) => `
-        <button type="button" class="obj-chip ${o.id === active.id ? 'active' : ''}" data-select-obj="${o.id}">
-          <span>${o.name}</span>
-          ${multi ? `<span class="obj-chip-del" data-del-obj="${o.id}" title="Delete ${o.name}">×</span>` : ''}
-        </button>`
-      )
-      .join('')}
-    <span class="obj-sep"></span>
-    <button type="button" id="studio-undo-btn" class="obj-tool-btn" ${state.history.length === 0 ? 'disabled' : ''} title="Undo last edit (Ctrl+Z)">
-      ↶ Undo (${state.history.length})
-    </button>
-    <button type="button" id="btn-move-obj" class="obj-tool-btn ${state.moveMode ? 'active' : ''}" title="Show X/Y/Z arrows to move active object (magnetically snaps to nearby nodes)">
-      ✥ Move Object
-    </button>
-    <button type="button" id="btn-snap-nodes" class="obj-tool-btn snap ${state.snapModeActive ? 'active' : ''}" ${multi ? '' : 'disabled'} title="${multi ? 'Click a node on active object, then a node on another object to snap them together' : 'Add a 2nd object in 2D Object Builder first'}">
-      🧲 Snap Node → Node
-    </button>
-    <button type="button" id="btn-open-bom" class="obj-tool-btn" title="Open Workshop BOM &amp; Cut List (Ctrl+B)">
-      📋 BOM &amp; Cut List
-    </button>
-    <span class="obj-pos">${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}</span>
+    <div class="obj-frames-group">
+      ${state.objects
+        .map(
+          (o) => `
+          <button type="button" class="obj-chip ${o.id === active.id ? 'active' : ''}" data-select-obj="${o.id}">
+            <span>${o.name}</span>
+            ${multi ? `<span class="obj-chip-del" data-del-obj="${o.id}" title="Delete ${o.name}">×</span>` : ''}
+          </button>`
+        )
+        .join('')}
+    </div>
+    <div class="obj-tools-group">
+      <button type="button" id="studio-undo-btn" class="obj-tool-btn" ${state.history.length === 0 ? 'disabled' : ''} title="Undo last edit (Ctrl+Z)">
+        Undo (${state.history.length})
+      </button>
+      <button type="button" id="btn-move-obj" class="obj-tool-btn ${state.moveMode ? 'active' : ''}" title="Show X/Y/Z arrows to move active object (magnetically snaps to nearby nodes)">
+        Move${state.moveMode ? ' · On' : ''}
+      </button>
+      <button type="button" id="btn-snap-nodes" class="obj-tool-btn snap ${state.snapModeActive ? 'active' : ''}" ${multi ? '' : 'disabled'} title="${multi ? 'Click a node on active object, then a node on another object to snap them together' : 'Add a 2nd object in 2D Builder first'}">
+        Snap Nodes
+      </button>
+    </div>
   `;
+
+  if (objCoordsEl) {
+    objCoordsEl.textContent = `X ${Math.round(pos.x)} · Y ${Math.round(pos.y)} · Z ${Math.round(pos.z)}`;
+  }
 }
+
+topBomBtn?.addEventListener('click', () => {
+  contextMenu.close();
+  bomPanel.open();
+});
 
 objectBar.addEventListener('click', (e) => {
   if (e.target.closest('#studio-undo-btn')) {
@@ -790,9 +742,11 @@ const contextMenu = mountContextMenu({
     updatePickPill('Unselected all');
   },
   onSelectFullRailLine(edgeId) {
+    state.selectedCellId = null;
     state.selectedPanelId = null;
     state.selectedRailIds = getCollinearRailRun(getActiveTopology(), edgeId);
     viewport.setSelectedRails(state.selectedRailIds);
+    viewport.updateGuide(getActiveTopology(), null, state.preview, null);
     syncUIOnly();
     updatePickPill(`Selected FULL rail run (${state.selectedRailIds.length} segments)`);
   },
@@ -905,7 +859,9 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
 
 
   onPickRail(edgeId, isShift = false) {
+    clearQuickMove();
     contextMenu.close();
+    state.selectedCellId = null;
     state.selectedPanelId = null;
     if (isShift) {
       // Shift+Click: toggle rail in multi-selection
@@ -923,6 +879,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       updatePickPill(`Selected Rail ${edgeId} — click again for full line, Shift+Click for multi`);
     }
     viewport.setSelectedRails(state.selectedRailIds);
+    viewport.updateGuide(getActiveTopology(), null, state.preview, null);
     syncUIOnly();
   },
 
@@ -932,9 +889,11 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   onSelectRailsBox(edgeIds) {
     contextMenu.close();
     if (edgeIds.length === 0) return;
+    state.selectedCellId = null;
     state.selectedPanelId = null;
     state.selectedRailIds = [...new Set([...state.selectedRailIds, ...edgeIds])];
     viewport.setSelectedRails(state.selectedRailIds);
+    viewport.updateGuide(getActiveTopology(), null, state.preview, null);
     syncUIOnly();
     updatePickPill(
       `Selected ${state.selectedRailIds.length} rail(s) — Ctrl+C to copy, double-click background to clear`
@@ -942,14 +901,17 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   },
 
   onRightClickRail(edgeId, x, y) {
+    clearQuickMove();
     const topology = getActiveTopology();
     const edge = topology.edges.find((e) => e.id === edgeId);
     if (!edge) return;
     if (!state.selectedRailIds.includes(edgeId)) {
       state.selectedRailIds = [edgeId];
     }
+    state.selectedCellId = null;
     state.selectedPanelId = null;
     viewport.setSelectedRails(state.selectedRailIds);
+    viewport.updateGuide(topology, null, state.preview, null);
     syncUIOnly();
 
     const a = topology.nodes.find((n) => n.id === edge.from);
@@ -973,6 +935,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   },
 
   onDoubleClickBackground() {
+    clearQuickMove();
     contextMenu.close();
     state.selectedRailIds = [];
     state.selectedPanelId = null;
@@ -995,44 +958,99 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   onRailAnchorScreen(pos) {
     railInspector.setScreenAnchor(pos);
   },
-  onDragRailsStart(edgeIds) {
+  onDragRailsStart(info) {
+    clearQuickMove();
     contextMenu.close();
+    const edgeIds = Array.isArray(info) ? info : info?.edgeIds || [];
+    const axis = info?.axis || 'x';
+    const clientX = info?.clientX;
+    const clientY = info?.clientY;
+    const title = edgeIds.length > 1
+      ? `Move ${edgeIds.length} Rails · ${axis.toUpperCase()}`
+      : `Move Rail · ${axis.toUpperCase()}`;
+
     railDragSession = {
       baseSnapshot: snapshotScene(),
       baseTopology: cloneTopology(getActiveTopology()),
       edgeIds: [...edgeIds],
+      axis,
+      title,
       lastDelta: 0,
+      lastSign: 1,
       changed: false,
+      typedBuffer: '',
+      clientX,
+      clientY,
     };
+    dragDeltaHud.showDrag({ title, axis, delta: 0, clientX, clientY });
   },
 
-  onDragRails({ axis, delta }) {
+  onDragRails({ axis, delta, clientX, clientY }) {
     if (!railDragSession) return;
+    railDragSession.clientX = clientX;
+    railDragSession.clientY = clientY;
+    if (railDragSession.typedBuffer) {
+      // User is typing an exact distance mid-drag; keep HUD positioned beside cursor
+      dragDeltaHud.showDrag({
+        title: railDragSession.title,
+        axis: railDragSession.axis,
+        delta: railDragSession.lastDelta,
+        clientX,
+        clientY,
+        typedText: railDragSession.typedBuffer,
+      });
+      return;
+    }
+
     const step = state.snapMm > 0 ? state.snapMm : 1;
     const snapped = Math.round(delta / step) * step;
-    if (Math.abs(snapped - railDragSession.lastDelta) < 0.01) return;
+    if (Math.abs(delta) > 0.5) railDragSession.lastSign = delta < 0 ? -1 : 1;
 
-    const draft = cloneTopology(railDragSession.baseTopology);
-    try {
-      moveRails(draft, railDragSession.edgeIds, axis, snapped);
-      railDragSession.lastDelta = snapped;
-      railDragSession.changed = true;
-      getActiveObject().topology = draft;
-      state.error = '';
-      syncAll();
-      updatePickPill(`Moving rail along ${axis.toUpperCase()}: ${snapped >= 0 ? '+' : ''}${snapped} mm`);
-    } catch {
-      // Hold at last valid position
+    if (Math.abs(snapped - railDragSession.lastDelta) >= 0.01) {
+      applyRailMoveFromSession(railDragSession, snapped);
     }
+
+    dragDeltaHud.showDrag({
+      title: railDragSession.title,
+      axis: railDragSession.axis,
+      delta: railDragSession.lastDelta,
+      clientX,
+      clientY,
+    });
   },
 
-  onDragRailsEnd() {
-    if (railDragSession?.changed) {
-      pushHistory(railDragSession.baseSnapshot);
-    }
+  onDragRailsEnd(info) {
+    if (!railDragSession) return;
+    const sess = railDragSession;
     railDragSession = null;
-    state.selectedRailIds = [];
+    const pushedHistory = Boolean(sess.changed && Math.abs(sess.lastDelta) >= 0.01);
+    if (pushedHistory) {
+      pushHistory(sess.baseSnapshot);
+    }
     syncAll();
+
+    // Pin the delta HUD so the user can also type an exact distance + Enter after releasing or clicking the arrow
+    quickMoveCtx = {
+      kind: 'rail',
+      baseSnapshot: sess.baseSnapshot,
+      baseTopology: sess.baseTopology,
+      edgeIds: sess.edgeIds,
+      axis: sess.axis,
+      title: sess.title,
+      lastDelta: sess.lastDelta,
+      lastSign: sess.lastSign,
+      pushedHistory,
+      clientX: info?.clientX ?? sess.clientX,
+      clientY: info?.clientY ?? sess.clientY,
+    };
+    dragDeltaHud.pin({
+      title: quickMoveCtx.title,
+      axis: quickMoveCtx.axis,
+      delta: quickMoveCtx.lastDelta,
+      clientX: quickMoveCtx.clientX,
+      clientY: quickMoveCtx.clientY,
+      autoFocus: true,
+    });
   },
   
   getSnapMm() {
@@ -1075,6 +1093,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   },
 
   onPick(target, { index, total }) {
+    clearQuickMove();
     contextMenu.close();
     viewport.clearRailCutPreview();
     state.selectedRailIds = [];
@@ -1089,6 +1108,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       const extra = total > 1 ? ` (${index + 1}/${total} — click again to penetrate)` : '';
       updatePickPill(`${getActiveObject().name} · Cell ${cell?.label || target.id}${extra}`);
     } else {
+      state.selectedCellId = null;
       state.selectedPanelId = target.id;
       const panel = topo.panels.find((p) => p.id === target.id);
       const extra = total > 1 ? ` (${index + 1}/${total} — click again to cycle)` : '';
@@ -1099,6 +1119,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   },
 
   onContextMenu({ cellId, x, y }) {
+    clearQuickMove();
     const topo = getActiveTopology();
     viewport.clearRailCutPreview();
     state.selectedRailIds = [];
@@ -1138,6 +1159,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   },
 
   onNodeContextMenu({ nodeId, x, y }) {
+    clearQuickMove();
     const topo = getActiveTopology();
     const node = topo.nodes.find((n) => n.id === nodeId);
     if (!node) return;
@@ -1284,18 +1306,69 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     sidebar.updatePreviewReadout(getActiveTopology(), state.selectedCellId, state.preview, state.showSplitGuide);
   },
 
-  onDragCellFaceStart() {
+  onDragCellFaceStart(info) {
+    clearQuickMove();
     contextMenu.close();
+    const baseTopology = cloneTopology(getActiveTopology());
+    const cellId = info?.cellId || state.selectedCellId;
+    const axis = info?.axis || 'x';
+    const side = info?.side || 'max';
+    const baseCell = baseTopology.cells.find((c) => c.id === cellId);
+    const startCoord = Number.isFinite(info?.startCoord)
+      ? info.startCoord
+      : baseCell
+        ? baseCell.bounds[side === 'max' ? `${axis}1` : `${axis}0`]
+        : 0;
+    const cellLabel = baseCell?.label || cellId || '';
+    const title = `Cell ${cellLabel} · ${side === 'max' ? '+' : '−'}${axis.toUpperCase()}`;
+    const secondaryText = formatCellClearDim(baseTopology, cellId, axis);
+
     dragSession = {
       baseSnapshot: snapshotScene(),
-      baseTopology: cloneTopology(getActiveTopology()),
+      baseTopology,
+      cellId,
+      axis,
+      side,
+      startCoord,
+      title,
       changed: false,
-      lastTargetCoord: null,
+      lastTargetCoord: startCoord,
+      lastDelta: 0,
+      lastSign: side === 'max' ? 1 : -1,
+      typedBuffer: '',
+      secondaryText,
+      clientX: info?.clientX,
+      clientY: info?.clientY,
     };
+
+    dragDeltaHud.showDrag({
+      title,
+      axis,
+      delta: 0,
+      secondaryText,
+      clientX: info?.clientX,
+      clientY: info?.clientY,
+    });
   },
 
-  onDragCellFace({ cellId, axis, side, rawCoord }) {
+  onDragCellFace({ cellId, axis, side, rawCoord, delta, clientX, clientY }) {
     if (!dragSession) return;
+    dragSession.clientX = clientX;
+    dragSession.clientY = clientY;
+
+    if (dragSession.typedBuffer) {
+      dragDeltaHud.showDrag({
+        title: dragSession.title,
+        axis: dragSession.axis,
+        delta: dragSession.lastDelta,
+        secondaryText: dragSession.secondaryText,
+        clientX,
+        clientY,
+        typedText: dragSession.typedBuffer,
+      });
+      return;
+    }
+
     const baseTopo = dragSession.baseTopology;
     const baseCell = baseTopo.cells.find((c) => c.id === cellId);
     if (!baseCell) return;
@@ -1303,6 +1376,10 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     const p = baseTopo.profile;
     const a0 = `${axis}0`;
     const a1 = `${axis}1`;
+
+    if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
+      dragSession.lastSign = delta < 0 ? -1 : 1;
+    }
 
     let targetCoord;
     if (side === 'max') {
@@ -1315,29 +1392,56 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       targetCoord = baseCell.bounds[a1] - p - Math.max(p, snappedClear);
     }
 
-    if (dragSession.lastTargetCoord !== null && Math.abs(targetCoord - dragSession.lastTargetCoord) < 0.01) {
-      return;
+    const proposedDelta = round1(targetCoord - dragSession.startCoord);
+    if (Math.abs(targetCoord - dragSession.lastTargetCoord) >= 0.01) {
+      applyCellFaceMoveFromSession(dragSession, proposedDelta);
     }
 
-    const draft = cloneTopology(baseTopo);
-    try {
-      moveCellFace(draft, cellId, axis, side, targetCoord);
-      dragSession.lastTargetCoord = targetCoord;
-      dragSession.changed = true;
-      getActiveObject().topology = draft;
-      state.error = '';
-      syncAll();
-    } catch {
-      // Hold cleanly at nearest valid clearance limit
-    }
+    dragDeltaHud.showDrag({
+      title: dragSession.title,
+      axis: dragSession.axis,
+      delta: dragSession.lastDelta,
+      secondaryText: dragSession.secondaryText,
+      clientX,
+      clientY,
+    });
   },
 
-  onDragCellFaceEnd() {
-    if (dragSession?.changed) {
-      pushHistory(dragSession.baseSnapshot);
-    }
+  onDragCellFaceEnd(info) {
+    if (!dragSession) return;
+    const sess = dragSession;
     dragSession = null;
+    const pushedHistory = Boolean(sess.changed && Math.abs(sess.lastDelta) >= 0.01);
+    if (pushedHistory) {
+      pushHistory(sess.baseSnapshot);
+    }
     syncUIOnly();
+
+    quickMoveCtx = {
+      kind: 'cell',
+      baseSnapshot: sess.baseSnapshot,
+      baseTopology: sess.baseTopology,
+      cellId: sess.cellId,
+      axis: sess.axis,
+      side: sess.side,
+      startCoord: sess.startCoord,
+      title: sess.title,
+      lastDelta: sess.lastDelta,
+      lastSign: sess.lastSign,
+      secondaryText: sess.secondaryText,
+      pushedHistory,
+      clientX: info?.clientX ?? sess.clientX,
+      clientY: info?.clientY ?? sess.clientY,
+    };
+    dragDeltaHud.pin({
+      title: quickMoveCtx.title,
+      axis: quickMoveCtx.axis,
+      delta: quickMoveCtx.lastDelta,
+      secondaryText: quickMoveCtx.secondaryText,
+      clientX: quickMoveCtx.clientX,
+      clientY: quickMoveCtx.clientY,
+      autoFocus: true,
+    });
   },
 });
 
@@ -1395,30 +1499,40 @@ viewTabBtns.forEach((btn) => {
 });
 
 const sharedActions = {
-  onResizeCell(axis, clearMm) {
-    if (!state.selectedCellId) return;
+  onResizeCell(axis, clearMm, cellId = state.selectedCellId) {
+    if (!cellId) return;
     runEdit((draft) => {
-      resizeCell(draft, state.selectedCellId, axis, clearMm);
+      resizeCell(draft, cellId, axis, clearMm);
     });
   },
 
-  onRemoveCell() {
-    if (!state.selectedCellId) return;
+  onRemoveCell(cellId = state.selectedCellId) {
+    if (!cellId) return;
     const ok = runEdit((draft) => {
-      removeCell(draft, state.selectedCellId);
-      return { selectedPanelId: null };
+      removeCell(draft, cellId);
+      return {
+        selectedCellId: state.selectedCellId === cellId ? null : state.selectedCellId,
+        selectedPanelId: null,
+      };
     });
     if (ok) {
       const next = getSelectedCell();
-      updatePickPill(`Removed cell · Selected: Cell ${next?.label || ''}`);
+      updatePickPill(next ? `Removed cell · Selected: Cell ${next.label}` : 'Removed cell');
     }
   },
 
-  onMerge(targetCellId) {
+  onMerge(targetCellId, sourceCellId = state.selectedCellId) {
+    if (!sourceCellId) return;
     runEdit((draft) => {
-      const { mergedCell } = mergeCells(draft, state.selectedCellId, targetCellId);
+      const { mergedCell } = mergeCells(draft, sourceCellId, targetCellId);
       return { selectedCellId: mergedCell.id, selectedPanelId: null };
     });
+  },
+
+  onCloseCellHud() {
+    state.selectedCellId = null;
+    viewport.updateGuide(getActiveTopology(), null, state.preview, state.selectedPanelId);
+    syncUIOnly();
   },
 
   onSelectPanel(panelId) {
@@ -1426,6 +1540,7 @@ const sharedActions = {
       viewport.clearRailCutPreview();
       state.selectedRailIds = [];
       viewport.setSelectedRails([]);
+      state.selectedCellId = null;
     }
     state.selectedPanelId = panelId;
     state.error = '';
@@ -1434,8 +1549,7 @@ const sharedActions = {
       const panel = topo.panels.find((p) => p.id === panelId);
       updatePickPill(`Selected: Panel ${panel?.label || panelId}`);
     } else {
-      const cell = getSelectedCell();
-      updatePickPill(`Selected: Cell ${cell?.label || ''}`);
+      updatePickPill('Unselected panel');
     }
     viewport.updateGuide(topo, state.selectedCellId, state.preview, state.selectedPanelId);
     syncUIOnly();
@@ -1453,6 +1567,110 @@ const sharedActions = {
       }
       setPanelMount(draft, panelId, mount);
     });
+  },
+
+  onPanelMaterialChange(panelId, patch) {
+    let switched = false;
+    if (patch?.materialId) state.defaultMaterialId = patch.materialId;
+    const ok = runEdit((draft) => {
+      const res = setPanelMaterial(draft, panelId, patch);
+      switched = res.autoSwitchedMount;
+    });
+    if (ok && switched) {
+      updatePickPill('Thickness exceeded T-slot limit — automatically switched panel to Flush');
+    }
+  },
+
+  onBatchUpdatePanels(panelIds, { mount = null, family = null, thickness = null } = {}) {
+    if (!panelIds?.length) return;
+    let updatedCount = 0;
+    let autoFlushed = 0;
+    let skippedMounts = 0;
+
+    const ok = runEdit((draft) => {
+      const jv = mount === 'slot' ? validateStructureAndJoints(draft) : null;
+
+      for (const pid of panelIds) {
+        const panel = draft.panels.find((p) => p.id === pid && p.enabled !== false);
+        if (!panel) continue;
+        let touched = false;
+
+        // 1. Apply material family and/or thickness
+        if (family || thickness !== null) {
+          const targetThick =
+            thickness !== null
+              ? thickness
+              : family
+                ? family.category === 'unassigned' || !panel.materialId || panel.materialId === 'unassigned'
+                  ? family.defaultThickness
+                  : panel.thickness || family.defaultThickness
+                : panel.thickness;
+
+          let patch = {};
+          if (family) {
+            const exactPreset = family.presetsByThickness?.get(targetThick);
+            patch = {
+              materialId: exactPreset || family.defaultPresetId,
+              thickness: targetThick,
+            };
+            state.defaultMaterialId = patch.materialId;
+          } else if (thickness !== null) {
+            patch = { thickness };
+          }
+          const res = setPanelMaterial(draft, pid, patch);
+          if (res.autoSwitchedMount) autoFlushed += 1;
+          touched = true;
+        }
+
+        // 2. Apply mount if requested (gracefully skip incompatible panels in batch)
+        if (mount) {
+          if (mount === 'slot') {
+            const slotCheck = getPanelSlotBlockers(draft, panel, jv);
+            if (!slotCheck.allowed) {
+              skippedMounts += 1;
+            } else {
+              setPanelMount(draft, pid, 'slot');
+              touched = true;
+            }
+          } else if (mount === 'overlay') {
+            if (!canPanelUseOverlay(draft, pid)) {
+              skippedMounts += 1;
+            } else {
+              setPanelMount(draft, pid, 'overlay');
+              touched = true;
+            }
+          } else {
+            setPanelMount(draft, pid, mount);
+            touched = true;
+          }
+        }
+
+        if (touched) updatedCount += 1;
+      }
+    });
+
+    if (ok) {
+      const notes = [`Updated ${updatedCount} panel(s)`];
+      if (autoFlushed > 0) notes.push(`${autoFlushed} switched Slot→Flush (too thick)`);
+      if (skippedMounts > 0) notes.push(`${skippedMounts} mount(s) skipped due to constraints`);
+      updatePickPill(`${notes.join(' · ')} (Ctrl+Z to undo)`);
+    }
+  },
+
+  onBatchDeletePanels(panelIds) {
+    if (!panelIds?.length) return;
+    const idSet = new Set(panelIds);
+    const ok = runEdit((draft) => {
+      for (const pid of panelIds) {
+        deleteOpeningPanel(draft, pid);
+      }
+      if (state.selectedPanelId && idSet.has(state.selectedPanelId)) {
+        return { selectedPanelId: null };
+      }
+    });
+    if (ok) {
+      updatePickPill(`Deleted ${panelIds.length} panel(s) (Ctrl+Z to undo)`);
+    }
   },
 
   onTogglePanel(panelId, enabled) {
@@ -1688,6 +1906,167 @@ const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'
 const railLenPrompt = mountRailLengthPrompt(document.querySelector('.viewport-wrap'), {
   onCommitLength(len) {
     viewport.commitRailDrawWithLength(len);
+  },
+});
+
+function computeMovedRailTargets(baseTopology, edgeIds, moveAxis, deltaMm) {
+  const nodeMap = new Map((baseTopology.nodes || []).map((n) => [n.id, n]));
+  const hp = (baseTopology.profile || 20) / 2;
+
+  // Detect whether moving these rails below hp will cause trimAndSyncBounds to shift all coords
+  const targets = [];
+  let minMoved = Infinity;
+  for (const id of edgeIds) {
+    const edge = (baseTopology.edges || []).find((e) => e.id === id);
+    if (!edge) continue;
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+    const ax = edge.axis;
+    const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== ax);
+    const t = {
+      axis: ax,
+      uAx,
+      vAx,
+      u: a[uAx] + (moveAxis === uAx ? deltaMm : 0),
+      v: a[vAx] + (moveAxis === vAx ? deltaMm : 0),
+      lo: Math.min(a[ax], b[ax]) + (moveAxis === ax ? deltaMm : 0),
+      hi: Math.max(a[ax], b[ax]) + (moveAxis === ax ? deltaMm : 0),
+    };
+    const movedCoord = moveAxis === ax ? t.lo : moveAxis === uAx ? t.u : t.v;
+    minMoved = Math.min(minMoved, movedCoord);
+    targets.push(t);
+  }
+
+  const originShift = minMoved < hp - 0.01 ? hp - minMoved : 0;
+  if (originShift > 0.01) {
+    for (const t of targets) {
+      if (moveAxis === t.axis) {
+        t.lo += originShift;
+        t.hi += originShift;
+      } else if (moveAxis === t.uAx) {
+        t.u += originShift;
+      } else if (moveAxis === t.vAx) {
+        t.v += originShift;
+      }
+    }
+  }
+  return targets;
+}
+
+function matchEdgesToTargets(topology, targets) {
+  const nextNodes = new Map((topology.nodes || []).map((n) => [n.id, n]));
+  const found = new Set();
+  for (const edge of topology.edges || []) {
+    const a = nextNodes.get(edge.from);
+    const b = nextNodes.get(edge.to);
+    if (!a || !b) continue;
+    const lo = Math.min(a[edge.axis], b[edge.axis]);
+    const hi = Math.max(a[edge.axis], b[edge.axis]);
+    for (const t of targets) {
+      if (edge.axis !== t.axis) continue;
+      if (Math.abs(a[t.uAx] - t.u) > 0.5 || Math.abs(a[t.vAx] - t.v) > 0.5) continue;
+      const overlap = Math.min(hi, t.hi) - Math.max(lo, t.lo);
+      if (overlap > 0.5) {
+        found.add(edge.id);
+        break;
+      }
+    }
+  }
+  return [...found];
+}
+
+function applyRailMoveFromSession(sess, deltaMm) {
+  const cleanDelta = round1(deltaMm);
+  const draft = cloneTopology(sess.baseTopology);
+  const targets = computeMovedRailTargets(sess.baseTopology, sess.edgeIds, sess.axis, cleanDelta);
+  try {
+    if (Math.abs(cleanDelta) >= 0.01) {
+      moveRails(draft, sess.edgeIds, sess.axis, cleanDelta);
+      state.selectedRailIds = matchEdgesToTargets(draft, targets);
+    } else {
+      state.selectedRailIds = [...sess.edgeIds];
+    }
+    sess.lastDelta = cleanDelta;
+    sess.changed = Math.abs(cleanDelta) >= 0.01;
+    getActiveObject().topology = draft;
+    state.error = '';
+    syncAll();
+    updatePickPill(
+      `Moving rail along ${sess.axis.toUpperCase()}: ${cleanDelta >= 0 ? '+' : ''}${cleanDelta} mm`
+    );
+    return true;
+  } catch (err) {
+    state.error = err.message || '';
+    return false;
+  }
+}
+
+function applyCellFaceMoveFromSession(sess, deltaMm) {
+  const cleanDelta = round1(deltaMm);
+  const targetCoord = round1(sess.startCoord + cleanDelta);
+  const draft = cloneTopology(sess.baseTopology);
+  try {
+    if (Math.abs(cleanDelta) >= 0.01) {
+      moveCellFace(draft, sess.cellId, sess.axis, sess.side, targetCoord);
+    }
+    sess.lastTargetCoord = targetCoord;
+    sess.lastDelta = cleanDelta;
+    sess.changed = Math.abs(cleanDelta) >= 0.01;
+    sess.secondaryText = formatCellClearDim(draft, sess.cellId, sess.axis);
+    getActiveObject().topology = draft;
+    state.error = '';
+    syncAll();
+    updatePickPill(
+      `${sess.title}: ${cleanDelta >= 0 ? '+' : ''}${cleanDelta} mm (${sess.secondaryText})`
+    );
+    return true;
+  } catch (err) {
+    state.error = err.message || '';
+    return false;
+  }
+}
+
+const dragDeltaHud = mountDragDeltaHud(document.querySelector('.viewport-wrap'), {
+  onLiveInput(rawText) {
+    if (!quickMoveCtx) return;
+    const val = parseTypedDelta(rawText, quickMoveCtx.lastSign);
+    if (val === null) return;
+    if (quickMoveCtx.kind === 'rail') {
+      applyRailMoveFromSession(quickMoveCtx, val);
+    } else if (quickMoveCtx.kind === 'cell') {
+      if (applyCellFaceMoveFromSession(quickMoveCtx, val)) {
+        dragDeltaHud.updatePinnedSecondary(quickMoveCtx.secondaryText);
+      }
+    }
+  },
+  onCommit(rawText) {
+    if (!quickMoveCtx) return;
+    const ctx = quickMoveCtx;
+    const val = parseTypedDelta(rawText, ctx.lastSign);
+    if (val === null) {
+      clearQuickMove();
+      return;
+    }
+    const ok =
+      ctx.kind === 'rail'
+        ? applyRailMoveFromSession(ctx, val)
+        : applyCellFaceMoveFromSession(ctx, val);
+    if (!ok) {
+      syncUIOnly();
+      return;
+    }
+    if (!ctx.pushedHistory && Math.abs(val) >= 0.01) {
+      pushHistory(ctx.baseSnapshot);
+    }
+    clearQuickMove();
+    syncUIOnly();
+    updatePickPill(
+      `Moved ${ctx.title}: ${val >= 0 ? '+' : ''}${val} mm${ctx.secondaryText ? ` (${ctx.secondaryText})` : ''}`
+    );
+  },
+  onDismiss() {
+    clearQuickMove();
   },
 });
 
@@ -1931,6 +2310,7 @@ function updateValidationOverlays() {
 
 
 function doUndo() {
+  clearQuickMove();
   viewport.cancelAddCellDraw(true);
   viewport.cancelAddRailDraw(true);
   viewport.cancelNodeSnap(true);
@@ -1962,15 +2342,16 @@ function syncUIOnly() {
     : '';
 
   sidebar.update(vs);
-  floatingHud.update({ ...vs, overlayAllowed, slotBlockedReason });
+  floatingHud.update({
+    ...vs,
+    getMergeNeighbors: (cid) => getMergeableNeighbors(vs.topology, cid),
+  });
   panelInspector.update({
     topology: vs.topology,
     selectedPanelId: state.selectedPanelId,
-    mergeableOverlays: state.selectedPanelId
-      ? getMergeableOverlayPanels(vs.topology, state.selectedPanelId)
-      : [],
-    overlayAllowed,
-    slotBlockedReason,
+    getMergeableOverlays: (pid) => getMergeableOverlayPanels(vs.topology, pid),
+    getOverlayAllowed: (pid) => canPanelUseOverlay(vs.topology, pid),
+    getSlotBlockedReason: (pid) => state.validation?.slotBlockedById?.get(pid) || '',
     validation: state.validation,
     slotDepth: state.slotDepth,
     clearance: state.clearance,
@@ -1979,7 +2360,7 @@ function syncUIOnly() {
   railInspector.update({
     topology: vs.topology,
     selectedRailIds: state.selectedRailIds,
-    openings: findFramedOpeningsForRails(vs.topology, state.selectedRailIds),
+    getOpenings: (rids) => findFramedOpeningsForRails(vs.topology, rids),
     snapMm: state.snapMm,
   });
 }
@@ -2031,9 +2412,250 @@ if (
 
 syncAll();
 
+let activeConfirmModal = null;
+
+function closeConfirmModal() {
+  if (!activeConfirmModal) return;
+  activeConfirmModal.remove();
+  activeConfirmModal = null;
+}
+
+function openCellDeleteConfirm(cell, topology, onConfirm) {
+  closeConfirmModal();
+  const b = cell.bounds;
+  const p = topology.profile;
+  const cw = round1(b.x1 - b.x0 - p);
+  const cd = round1(b.z1 - b.z0 - p);
+  const ch = round1(b.y1 - b.y0 - p);
+
+  const backdrop = document.createElement('div');
+  backdrop.style.cssText =
+    'position:fixed;inset:0;z-index:1300;background:rgba(17,17,17,0.38);display:flex;align-items:center;justify-content:center;';
+  backdrop.innerHTML = `
+    <div role="dialog" aria-modal="true" style="width:min(360px,92vw);background:var(--blue-bg,#eef3fe);color:var(--ink,#111);border:1px solid #111;border-top:4px solid var(--blue,#1d4ed8);box-shadow:4px 4px 0 rgba(17,17,17,0.16);padding:16px 18px;font-family:var(--font-sans,'Helvetica Neue',Helvetica,sans-serif);">
+      <div style="font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:var(--red,#e03c24);margin-bottom:6px;">Remove Cell ${cell.label || cell.id}?</div>
+      <div style="font-size:12.5px;color:var(--ink-2,#52514c);line-height:1.45;margin-bottom:14px;">
+        Delete <strong>Cell ${cell.label || cell.id}</strong> (<span style="font-family:var(--font-mono,monospace);">${cw}W × ${cd}D × ${ch}H mm</span> clear) and its unshared rails?<br/>
+        <span style="font-size:11px;color:var(--ink-3,#85837c);">You can undo with Ctrl+Z.</span>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" data-confirm-cancel="1" style="padding:6px 12px;border:1px solid var(--rule-strong,#bebbb0);background:var(--surface,#fff);color:var(--ink,#111);font-size:11.5px;font-weight:600;cursor:pointer;">Cancel (Esc)</button>
+        <button type="button" data-confirm-ok="1" style="padding:6px 12px;border:1px solid var(--red,#e03c24);background:var(--red,#e03c24);color:#fff;font-size:11.5px;font-weight:700;cursor:pointer;">Delete Cell (Enter)</button>
+      </div>
+    </div>
+  `;
+
+  for (const evt of ['pointerdown', 'mousedown', 'dblclick', 'wheel']) {
+    backdrop.addEventListener(evt, (ev) => ev.stopPropagation());
+  }
+  backdrop.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (ev.target === backdrop || ev.target.closest('[data-confirm-cancel]')) {
+      closeConfirmModal();
+    } else if (ev.target.closest('[data-confirm-ok]')) {
+      closeConfirmModal();
+      onConfirm?.();
+    }
+  });
+
+  document.body.appendChild(backdrop);
+  activeConfirmModal = backdrop;
+  backdrop.querySelector('[data-confirm-ok]')?.focus();
+}
+
+function deleteSelectedRailsByIds(edgeIds) {
+  if (!edgeIds?.length) return;
+  viewport.clearRailCutPreview();
+  const count = edgeIds.length;
+  const ok = runEdit((draft) => {
+    // Snapshot all target rail coordinate specs BEFORE deleting so edge renumbering never skips rails
+    const nodeMap = new Map(draft.nodes.map((n) => [n.id, n]));
+    const specs = [];
+    for (const id of edgeIds) {
+      const edge = draft.edges.find((ed) => ed.id === id);
+      if (!edge) continue;
+      const a = nodeMap.get(edge.from);
+      const b = nodeMap.get(edge.to);
+      if (!a || !b) continue;
+      const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== edge.axis);
+      specs.push({
+        axis: edge.axis,
+        u: a[uAx],
+        v: a[vAx],
+        lo: Math.min(a[edge.axis], b[edge.axis]),
+        hi: Math.max(a[edge.axis], b[edge.axis]),
+        cutLength: edge.cutLength,
+      });
+    }
+    for (const sp of specs) {
+      deleteRail(draft, sp);
+    }
+  });
+  if (ok) {
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
+    syncUIOnly();
+    updatePickPill(`Deleted ${count} rail(s) (Ctrl+Z to undo)`);
+  }
+}
+
+function deleteCurrentSelection() {
+  contextMenu.close();
+  clearQuickMove();
+
+  // 1. Selected rail(s) -> delete immediately
+  if (state.selectedRailIds.length > 0) {
+    deleteSelectedRailsByIds([...state.selectedRailIds]);
+    return;
+  }
+
+  const topo = getActiveTopology();
+
+  // 2. Selected panel -> delete immediately
+  if (state.selectedPanelId) {
+    const targetPanel = topo.panels.find((p) => p.id === state.selectedPanelId);
+    const label = targetPanel?.label || state.selectedPanelId;
+    const panelId = state.selectedPanelId;
+    const ok = runEdit((draft) => {
+      deleteOpeningPanel(draft, panelId);
+      return { selectedPanelId: null };
+    });
+    if (ok) {
+      updatePickPill(`Deleted Panel ${label} (Ctrl+Z to undo)`);
+    }
+    return;
+  }
+
+  // 3. Selected cell -> ask confirmation first
+  if (state.selectedCellId) {
+    if (topo.cells.length <= 1) {
+      updatePickPill('Cannot delete the last remaining cell.');
+      return;
+    }
+    const cell = topo.cells.find((c) => c.id === state.selectedCellId);
+    if (!cell) return;
+    openCellDeleteConfirm(cell, topo, () => {
+      sharedActions.onRemoveCell();
+    });
+  }
+}
+
 window.addEventListener('keydown', (e) => {
+  if (activeConfirmModal) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeConfirmModal();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      const okBtn = activeConfirmModal.querySelector('[data-confirm-ok]');
+      okBtn?.click();
+    }
+    return;
+  }
+
   const tag = document.activeElement?.tagName;
   const typingInInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+  // 0. Live numeric typing while dragging a rail or cell face arrow
+  const activeDrag = railDragSession || dragSession;
+  if (activeDrag && !typingInInput) {
+    const isRailDrag = activeDrag === railDragSession;
+    const isDigitOrSign =
+      (e.key >= '0' && e.key <= '9') ||
+      e.key === '-' ||
+      e.key === '+' ||
+      e.key === '.';
+
+    if (isDigitOrSign) {
+      e.preventDefault();
+      if ((e.key === '-' || e.key === '+') && activeDrag.typedBuffer.length > 0) {
+        activeDrag.typedBuffer = e.key + activeDrag.typedBuffer.replace(/^[+-]/, '');
+      } else if (e.key === '.' && activeDrag.typedBuffer.includes('.')) {
+        return;
+      } else {
+        activeDrag.typedBuffer += e.key;
+      }
+      const parsed = parseTypedDelta(activeDrag.typedBuffer, activeDrag.lastSign);
+      if (parsed !== null) {
+        if (isRailDrag) applyRailMoveFromSession(activeDrag, parsed);
+        else applyCellFaceMoveFromSession(activeDrag, parsed);
+      }
+      dragDeltaHud.showDrag({
+        title: activeDrag.title,
+        axis: activeDrag.axis,
+        delta: activeDrag.lastDelta,
+        secondaryText: activeDrag.secondaryText || '',
+        clientX: activeDrag.clientX,
+        clientY: activeDrag.clientY,
+        typedText: activeDrag.typedBuffer,
+      });
+      return;
+    }
+
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      activeDrag.typedBuffer = activeDrag.typedBuffer.slice(0, -1);
+      const parsed = parseTypedDelta(activeDrag.typedBuffer, activeDrag.lastSign);
+      if (parsed !== null) {
+        if (isRailDrag) applyRailMoveFromSession(activeDrag, parsed);
+        else applyCellFaceMoveFromSession(activeDrag, parsed);
+      }
+      dragDeltaHud.showDrag({
+        title: activeDrag.title,
+        axis: activeDrag.axis,
+        delta: activeDrag.lastDelta,
+        secondaryText: activeDrag.secondaryText || '',
+        clientX: activeDrag.clientX,
+        clientY: activeDrag.clientY,
+        typedText: activeDrag.typedBuffer,
+      });
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const targetVal =
+        activeDrag.typedBuffer.length > 0
+          ? parseTypedDelta(activeDrag.typedBuffer, activeDrag.lastSign)
+          : activeDrag.lastDelta;
+      if (targetVal !== null) {
+        const ok = isRailDrag
+          ? applyRailMoveFromSession(activeDrag, targetVal)
+          : applyCellFaceMoveFromSession(activeDrag, targetVal);
+        if (ok && Math.abs(targetVal) >= 0.01) {
+          pushHistory(activeDrag.baseSnapshot);
+        }
+      }
+      if (isRailDrag) {
+        railDragSession = null;
+      } else {
+        dragSession = null;
+      }
+      viewport.finishActiveDrag();
+      clearQuickMove();
+      syncAll();
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      getActiveObject().topology = cloneTopology(activeDrag.baseTopology);
+      if (isRailDrag) {
+        state.selectedRailIds = [...activeDrag.edgeIds];
+        railDragSession = null;
+      } else {
+        dragSession = null;
+      }
+      viewport.finishActiveDrag();
+      clearQuickMove();
+      state.error = '';
+      syncAll();
+      updatePickPill('Cancelled drag');
+      return;
+    }
+  }
 
   // 1. Direct number typing while adding a rail (e.g. type "350" + Enter)
   // 1. Direct number typing while adding a rail (e.g. type "350" + Enter)
@@ -2068,6 +2690,22 @@ window.addEventListener('keydown', (e) => {
 
 
   if (typingInInput) return;
+
+  // 1.5 Delete / Backspace -> Delete selected Rail(s), Panel, or Cell (with confirmation for Cell)
+  if (
+    (e.key === 'Delete' || e.key === 'Backspace') &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    editor2dLayer.hidden &&
+    !bomPanel.isOpen()
+  ) {
+    if (state.selectedRailIds.length > 0 || state.selectedPanelId || state.selectedCellId) {
+      e.preventDefault();
+      deleteCurrentSelection();
+      return;
+    }
+  }
 
   // 2. Ctrl+B -> Toggle Workshop BOM & Cut List
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {

@@ -644,10 +644,11 @@ export function optimize2DSheets(panels, options = {}) {
 
 // --- True-scale Laser-Ready SVG & Inline UI Preview SVG ---
 
+// Panel / Sheet preview shades = YELLOW tone family
 const MOUNT_PREVIEW_STYLE = {
-  slot: { fill: 'rgba(6, 182, 212, 0.28)', stroke: '#22d3ee' },
-  flush: { fill: 'rgba(16, 185, 129, 0.28)', stroke: '#34d399' },
-  overlay: { fill: 'rgba(168, 85, 247, 0.28)', stroke: '#c084fc' },
+  slot: { fill: 'rgba(217, 119, 6, 0.22)', stroke: '#111111' },
+  flush: { fill: 'rgba(234, 179, 8, 0.28)', stroke: '#111111' },
+  overlay: { fill: 'rgba(202, 138, 4, 0.36)', stroke: '#111111' },
 };
 
 /**
@@ -686,7 +687,7 @@ export function buildSheetSVG(sheet, groupMeta = {}, { mode = 'laser' } = {}) {
     lines.push(`  </g>`);
 
     lines.push(
-      `  <g id="engrave-labels" fill="#0000ff" font-family="Arial, Helvetica, sans-serif" text-anchor="middle" dominant-baseline="central">`
+      `  <g id="engrave-labels" fill="#0000ff" font-family="Helvetica Neue, Helvetica, sans-serif" text-anchor="middle" dominant-baseline="central">`
     );
     for (const pl of sheet.placements) {
       const cx = round2(pl.x + pl.width / 2);
@@ -707,13 +708,13 @@ export function buildSheetSVG(sheet, groupMeta = {}, { mode = 'laser' } = {}) {
     }
     lines.push(`  </g>`);
   } else {
-    // Dark-mode inline UI preview
+    // Light Swiss drafting inline UI preview
     lines.push(
-      `  <rect x="0" y="0" width="${W}" height="${H}" fill="#0b1120" stroke="#475569" stroke-width="2" />`
+      `  <rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff" stroke="#111111" stroke-width="2" />`
     );
     if (margin > 0) {
       lines.push(
-        `  <rect x="${margin}" y="${margin}" width="${round2(W - 2 * margin)}" height="${round2(H - 2 * margin)}" fill="none" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="6 4" />`
+        `  <rect x="${margin}" y="${margin}" width="${round2(W - 2 * margin)}" height="${round2(H - 2 * margin)}" fill="none" stroke="#d6d4cc" stroke-width="1.5" stroke-dasharray="6 4" />`
       );
     }
     for (const pl of sheet.placements) {
@@ -729,11 +730,11 @@ export function buildSheetSVG(sheet, groupMeta = {}, { mode = 'laser' } = {}) {
         `  <rect x="${pl.x}" y="${pl.y}" width="${pl.width}" height="${pl.height}" fill="${st.fill}" stroke="${st.stroke}" stroke-width="2" />`
       );
       lines.push(
-        `  <text x="${cx}" y="${round2(cy - subFont * 0.65)}" fill="#f8fafc" font-family="ui-monospace, Consolas, monospace" font-weight="700" font-size="${fontSize}" text-anchor="middle" dominant-baseline="central">${escapeXml(pl.tag)}${rotBadge}</text>`
+        `  <text x="${cx}" y="${round2(cy - subFont * 0.65)}" fill="#111111" font-family="Helvetica Neue, Helvetica, sans-serif" font-weight="700" font-size="${fontSize}" text-anchor="middle" dominant-baseline="central">${escapeXml(pl.tag)}${rotBadge}</text>`
       );
       if (minDim >= 36 && pl.width >= 60) {
         lines.push(
-          `  <text x="${cx}" y="${round2(cy + fontSize * 0.65)}" fill="#cbd5e1" font-family="ui-monospace, Consolas, monospace" font-size="${subFont}" text-anchor="middle" dominant-baseline="central">${pl.cutU}×${pl.cutV}</text>`
+          `  <text x="${cx}" y="${round2(cy + fontSize * 0.65)}" fill="#4a4945" font-family="ui-monospace, Consolas, monospace" font-size="${subFont}" text-anchor="middle" dominant-baseline="central">${pl.cutU}×${pl.cutV}</text>`
         );
       }
     }
@@ -776,7 +777,7 @@ export function buildGroupLaserSVG(group, { sheetGap = 20 } = {}) {
     }
     lines.push(`    </g>`);
     lines.push(
-      `    <g fill="#0000ff" font-family="Arial, Helvetica, sans-serif" text-anchor="middle" dominant-baseline="central">`
+      `    <g fill="#0000ff" font-family="Helvetica Neue, Helvetica, sans-serif" text-anchor="middle" dominant-baseline="central">`
     );
     for (const pl of sheet.placements) {
       const cx = round2(pl.x + pl.width / 2);

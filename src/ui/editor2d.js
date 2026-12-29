@@ -13,122 +13,7 @@ import {
 const EPS = 0.01;
 const round1 = (n) => Math.round(n * 10) / 10;
 
-let stylesInjected = false;
-function injectStyles() {
-  if (stylesInjected) return;
-  stylesInjected = true;
-  const style = document.createElement('style');
-  style.textContent = `
-    .ed2d-root {
-      display: flex;
-      flex-direction: column;
-      width: 100%;
-      height: 100%;
-      background: #0f172a;
-      color: #e2e8f0;
-      user-select: none;
-    }
-    .ed2d-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 54px 16px 10px;
-      background: #131c2e;
-      border-bottom: 1px solid #263042;
-      font-size: 12px;
-    }
-    .ed2d-group {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-    .ed2d-dim {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      color: #94a3b8;
-      font-size: 11px;
-    }
-    .ed2d-dim input {
-      width: 64px;
-      padding: 4px 6px;
-      background: #0f172a;
-      border: 1px solid #334155;
-      border-radius: 5px;
-      color: #f8fafc;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 12px;
-    }
-    .ed2d-bar select {
-      width: auto;
-      padding: 4px 7px;
-      background: #0f172a;
-      border: 1px solid #334155;
-      border-radius: 5px;
-      color: #e2e8f0;
-      font-size: 11px;
-    }
-    .ed2d-btn {
-      padding: 5px 10px;
-      border-radius: 6px;
-      border: 1px solid #334155;
-      background: #1e293b;
-      color: #e2e8f0;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    .ed2d-btn:hover:not(:disabled) { background: #293548; color: #fff; }
-    .ed2d-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .ed2d-btn.active {
-      background: #0284c7;
-      border-color: #38bdf8;
-      color: #fff;
-      font-weight: 600;
-    }
-    .ed2d-btn.danger.active {
-      background: #b91c1c;
-      border-color: #f87171;
-      color: #fff;
-    }
-    .ed2d-btn.apply {
-      background: #059669;
-      border-color: #34d399;
-      color: #fff;
-      font-weight: 600;
-    }
-    .ed2d-btn.apply:hover { background: #10b981; }
-    .ed2d-canvas-wrap {
-      position: relative;
-      flex: 1;
-      min-height: 0;
-      overflow: hidden;
-    }
-    .ed2d-canvas {
-      display: block;
-      width: 100%;
-      height: 100%;
-    }
-    .ed2d-status {
-      padding: 7px 16px;
-      background: #131c2e;
-      border-top: 1px solid #263042;
-      font-size: 12px;
-      color: #94a3b8;
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-    }
-    .ed2d-status.err { color: #fca5a5; }
-  `;
-  document.head.appendChild(style);
-}
-
 export function mountEditor2D(container, { onAddObjectTo3D }) {
-  injectStyles();
-
   container.innerHTML = `
     <div class="ed2d-root">
       <div class="ed2d-bar">
@@ -389,8 +274,8 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
     const frontZ = draft.bounds.depth - hp;
     const nodeMap = new Map(draft.nodes.map((n) => [n.id, n]));
 
-    // Subtle background grid (50mm spacing)
-    ctx.strokeStyle = 'rgba(51, 65, 85, 0.28)';
+    // Subtle Swiss drafting grid (50mm spacing)
+    ctx.strokeStyle = 'rgba(17, 17, 17, 0.08)';
     ctx.lineWidth = 1;
     for (let x = 0; x <= tf.W + EPS; x += 50) {
       const px = tf.toX(x);
@@ -423,14 +308,14 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
         (c.id === hoveredMergePair.cellA.id || c.id === hoveredMergePair.cellB.id);
 
       if (inMergeHighlight) {
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
+        ctx.fillStyle = 'rgba(29, 78, 216, 0.24)';
       } else if (hoveredSplit?.cell?.id === c.id) {
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+        ctx.fillStyle = 'rgba(29, 78, 216, 0.14)';
       } else {
-        ctx.fillStyle = 'rgba(30, 41, 59, 0.86)';
+        ctx.fillStyle = '#eef3fe';
       }
       ctx.fillRect(x0, yTop, rw, rh);
-      ctx.strokeStyle = inMergeHighlight ? '#f87171' : '#334155';
+      ctx.strokeStyle = inMergeHighlight ? '#1d4ed8' : '#111111';
       ctx.lineWidth = 1;
       ctx.strokeRect(x0, yTop, rw, rh);
 
@@ -440,14 +325,14 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
       const cy = (yTop + yBot) / 2;
 
       if (rw > 34 && rh > 28) {
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 14px system-ui, sans-serif';
+        ctx.fillStyle = '#111111';
+        ctx.font = 'bold 14px "Helvetica Neue", Helvetica, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(c.label || c.id, cx, cy - (rh > 48 ? 9 : 0));
 
         if (rh > 48 && rw > 62) {
-          ctx.fillStyle = '#94a3b8';
+          ctx.fillStyle = '#4a4945';
           ctx.font = '11px ui-monospace, Consolas, monospace';
           ctx.fillText(`${clearW} × ${clearH}`, cx, cy + 10);
         }
@@ -478,18 +363,18 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
         ry = tf.toY(c.y + halfLen);
         rw = p * tf.scale;
         rh = edge.cutLength * tf.scale;
-        ctx.fillStyle = edge.role === 'post' ? '#94a3b8' : '#cbd5e1';
+        ctx.fillStyle = edge.role === 'post' ? '#aeb8c4' : '#c6cdd6';
       } else {
         rx = tf.toX(c.x - halfLen);
         ry = tf.toY(c.y + hp);
         rw = edge.cutLength * tf.scale;
         rh = p * tf.scale;
-        ctx.fillStyle = edge.role === 'frame' ? '#94a3b8' : '#cbd5e1';
+        ctx.fillStyle = edge.role === 'frame' ? '#aeb8c4' : '#c6cdd6';
       }
 
       ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1;
       ctx.strokeRect(rx, ry, rw, rh);
     }
 
@@ -501,12 +386,13 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
       : hoveredDivider;
 
     if (activeDiv) {
-      let color = '#facc15';
-      if (tool === 'merge') color = hoveredMergePair ? '#ef4444' : '#f97316';
+      // Rail hover = RED tone
+      let color = '#e03c24';
+      if (tool === 'merge') color = hoveredMergePair ? '#e03c24' : '#991b1b';
 
       ctx.fillStyle = color;
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 1.25;
 
       if (activeDiv.axis === 'x') {
         const rx = tf.toX(activeDiv.coord - hp);
@@ -530,9 +416,9 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
       const { cell, axis, coord, clearA, clearB, valid } = hoveredSplit;
       const b = cell.bounds;
       ctx.save();
-      ctx.strokeStyle = valid ? '#38bdf8' : '#ef4444';
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([7, 5]);
+      ctx.strokeStyle = valid ? '#1d4ed8' : '#e03c24';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
       ctx.beginPath();
       if (axis === 'x') {
         const px = tf.toX(coord);
@@ -549,7 +435,7 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
       ctx.font = 'bold 11px ui-monospace, Consolas, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = valid ? '#7dd3fc' : '#fca5a5';
+      ctx.fillStyle = valid ? '#1d4ed8' : '#e03c24';
       if (axis === 'x') {
         const cy = tf.toY((b.y0 + b.y1) / 2);
         ctx.fillText(`${clearA}`, tf.toX((b.x0 + coord) / 2), cy - 22);
@@ -557,7 +443,7 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
       } else {
         const cx = tf.toX((b.x0 + b.x1) / 2);
         ctx.fillText(`${clearA}`, cx, tf.toY((b.y0 + coord) / 2));
-        ctx.fillText(`${clearB}`, cx, tf.toY((coord + b.y1) / 2));
+        ctx.fillText(`${clearB}`, cx, tf.toY((b.y1 + coord) / 2));
       }
     }
 
@@ -567,8 +453,8 @@ export function mountEditor2D(container, { onAddObjectTo3D }) {
     const fw = tf.W * tf.scale;
     const fh = tf.H * tf.scale;
 
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = 'bold 12px ui-monospace, Consolas, monospace';
+    ctx.fillStyle = '#111111';
+    ctx.font = 'bold 12px "Helvetica Neue", Helvetica, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     ctx.fillText(`W ${Math.round(tf.W)} mm`, fx0 + fw / 2, fy0 - 12);
