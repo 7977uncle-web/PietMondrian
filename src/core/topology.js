@@ -1,13 +1,25 @@
 // src/core/topology.js
 import {
   PANEL_MOUNTS,
+  FLUSH_METHODS,
+  FLUSH_SIDES,
   calculatePanelCut,
   resolveOverlayLayouts,
   getPanelMaterial,
   getMaterialPreset,
   getMaxSlotThickness,
   getOverlayDir,
+  normalizeHexColor,
+  createDefaultFlushArms,
+  computeFlushArmGeometry,
 } from './panels.js';
+import {
+  convertPanelCornersToInsertionHoled,
+  DEFAULT_ENABLED_JOINTS,
+  normalizeEnabledJointTypes,
+  getEnabledJointTypes,
+} from './joints.js';
+import { getCornerInsertionSpec } from './jointRegistry.js';
 
 const EPS = 0.01;
 const MIN_PANEL_CLEAR = 12;
@@ -192,6 +204,16 @@ function shiftJointConnections(topology, dx, dy, dz) {
   if (topology.nodePriorities) {
     topology.nodePriorities = shiftCoordMap(topology.nodePriorities, dx, dy, dz);
   }
+  if (topology.accessories) {
+    topology.accessories = shiftCoordMap(topology.accessories, dx, dy, dz);
+  }
+  if (Array.isArray(topology.railAccessories)) {
+    for (const ra of topology.railAccessories) {
+      ra.x = round2(ra.x + dx);
+      ra.y = round2(ra.y + dy);
+      ra.z = round2(ra.z + dz);
+    }
+  }
 }
 
 function trimAndSyncBounds(topology) {
@@ -315,31 +337,46 @@ function rebuildEdgesFromCells(topology) {
       .filter((dr) => dr.axis === axis && Math.abs(dr.u - c1) < EPS && Math.abs(dr.v - c2) < EPS)
       .map((dr) => [dr.lo, dr.hi]);
 
-  // Structural priority: Default Y (posts) > X (crossbars) > Z (depth rails),
+  // Structural priority: configurable global order (default Y > X > Z),
   // with optional per-node overrides via topology.nodePriorities["x|y|z"] = 'x' | 'y' | 'z'.
   // Apply deleted rails BEFORE splitting and trimming so remaining rails keep solid nodes.
-  const rawY = [];
+  const axisOrder = normalizeAxisPriority(topology.axisPriority);
+  const axisRank = {
+    [axisOrder[0]]: 0,
+    [axisOrder[1]]: 1,
+    [axisOrder[2]]: 2,
+  };
+  const primaryAxis = axisOrder[0];
+  const outerMinMax = {
+    x: [bx0, bx1],
+    y: [by0, by1],
+    z: [bz0, bz1],
+  };
+
+  const rawByAxis = { x: [], y: [], z: [] };
   for (const { c1: x, c2: z, segs } of lines.y.values()) {
     const merged = subtractIntervals(mergeIntervals(segs), deletedCutsForLine('y', x, z));
-    for (const [start, end] of merged) rawY.push({ x, z, start, end });
+    for (const [start, end] of merged) rawByAxis.y.push({ x, z, start, end });
   }
-
-  const rawX = [];
   for (const { c1: y, c2: z, segs } of lines.x.values()) {
     const merged = subtractIntervals(mergeIntervals(segs), deletedCutsForLine('x', y, z));
-    for (const [start, end] of merged) rawX.push({ y, z, start, end });
+    for (const [start, end] of merged) rawByAxis.x.push({ y, z, start, end });
   }
-
-  const rawZ = [];
   for (const { c1: x, c2: y, segs } of lines.z.values()) {
     const merged = subtractIntervals(mergeIntervals(segs), deletedCutsForLine('z', x, y));
-    for (const [start, end] of merged) rawZ.push({ x, y, start, end });
+    for (const [start, end] of merged) rawByAxis.z.push({ x, y, start, end });
   }
 
   const rawTouches = {
-    y: (x, y, z) => rawY.some((b) => Math.abs(b.x - x) < EPS && Math.abs(b.z - z) < EPS && b.start <= y + EPS && b.end >= y - EPS),
-    x: (x, y, z) => rawX.some((b) => Math.abs(b.y - y) < EPS && Math.abs(b.z - z) < EPS && b.start <= x + EPS && b.end >= x - EPS),
-    z: (x, y, z) => rawZ.some((b) => Math.abs(b.x - x) < EPS && Math.abs(b.y - y) < EPS && b.start <= z + EPS && b.end >= z - EPS),
+    y: (x, y, z) => rawByAxis.y.some((b) => Math.abs(b.x - x) < EPS && Math.abs(b.z - z) < EPS && b.start <= y + EPS && b.end >= y - EPS),
+    x: (x, y, z) => rawByAxis.x.some((b) => Math.abs(b.y - y) < EPS && Math.abs(b.z - z) < EPS && b.start <= x + EPS && b.end >= x - EPS),
+    z: (x, y, z) => rawByAxis.z.some((b) => Math.abs(b.x - x) < EPS && Math.abs(b.y - y) < EPS && b.start <= z + EPS && b.end >= z - EPS),
+  };
+
+  const rawPassesStrictly = {
+    y: (x, y, z) => rawByAxis.y.some((b) => Math.abs(b.x - x) < EPS && Math.abs(b.z - z) < EPS && b.start < y - EPS && b.end > y + EPS),
+    x: (x, y, z) => rawByAxis.x.some((b) => Math.abs(b.y - y) < EPS && Math.abs(b.z - z) < EPS && b.start < x - EPS && b.end > x + EPS),
+    z: (x, y, z) => rawByAxis.z.some((b) => Math.abs(b.x - x) < EPS && Math.abs(b.y - y) < EPS && b.start < z - EPS && b.end > z + EPS),
   };
 
   const priorities = topology.nodePriorities || {};
@@ -349,79 +386,181 @@ function rebuildEdgesFromCells(topology) {
     return rawTouches[ov](x, y, z) ? ov : null;
   };
 
-  const yBars = [];
-  for (const { x, z, start, end } of rawY) {
-    const cuts = [];
-    for (const xb of rawX) {
-      if (Math.abs(xb.z - z) >= EPS || xb.y <= start + EPS || xb.y >= end - EPS) continue;
-      if (xb.start <= x + EPS && xb.end >= x - EPS && getValidPriority(x, xb.y, z) === 'x') {
-        cuts.push(xb.y);
+  const enabledJoints = getEnabledJointTypes(topology);
+  const jointConnMap = topology.jointConnections || {};
+  const countRawDirsAt = (x, y, z) => {
+    let cnt = 0;
+    for (const b of rawByAxis.x) {
+      if (Math.abs(b.y - y) < EPS && Math.abs(b.z - z) < EPS && b.start <= x + EPS && b.end >= x - EPS) {
+        if (x - b.start > EPS) cnt += 1;
+        if (b.end - x > EPS) cnt += 1;
       }
     }
-    for (const zb of rawZ) {
-      if (Math.abs(zb.x - x) >= EPS || zb.y <= start + EPS || zb.y >= end - EPS) continue;
-      if (zb.start <= z + EPS && zb.end >= z - EPS && getValidPriority(x, zb.y, z) === 'z') {
-        cuts.push(zb.y);
+    for (const b of rawByAxis.y) {
+      if (Math.abs(b.x - x) < EPS && Math.abs(b.z - z) < EPS && b.start <= y + EPS && b.end >= y - EPS) {
+        if (y - b.start > EPS) cnt += 1;
+        if (b.end - y > EPS) cnt += 1;
       }
     }
-    for (const [s, e] of splitIntervalAt(start, end, cuts)) yBars.push({ x, z, start: s, end: e });
-  }
+    for (const b of rawByAxis.z) {
+      if (Math.abs(b.x - x) < EPS && Math.abs(b.y - y) < EPS && b.start <= z + EPS && b.end >= z - EPS) {
+        if (z - b.start > EPS) cnt += 1;
+        if (b.end - z > EPS) cnt += 1;
+      }
+    }
+    return cnt;
+  };
 
-  const xBars = [];
-  for (const { y, z, start, end } of rawX) {
-    const atFloorOrTop = Math.abs(y - by0) < EPS || Math.abs(y - by1) < EPS;
+  const isBlockNodeAt = (x, y, z) => {
+    if (!enabledJoints.l_block && !enabledJoints.corner_block) return false;
+    const entry = jointConnMap[`${round2(x)}|${round2(y)}|${round2(z)}`];
+    let hasL = false;
+    let hasCorner = false;
+    if (entry === 'l_block') hasL = true;
+    else if (entry === 'corner_block') hasCorner = true;
+    else if (entry && typeof entry === 'object') {
+      const vals = Object.values(entry);
+      hasL = vals.includes('l_block');
+      hasCorner = vals.includes('corner_block');
+    }
+    // Also support project-wide block-only mode (when no pair-level joints are enabled)
+    const blockOnlyProject =
+      !entry &&
+      !enabledJoints.inner_brace &&
+      !enabledJoints.inner_brace_flush &&
+      !enabledJoints.inner_brace_overlay &&
+      !enabledJoints.insertion &&
+      !enabledJoints.insertion_holed &&
+      !enabledJoints.corner_insertion &&
+      !enabledJoints.outer_brace;
+    if (!hasL && !hasCorner && !blockOnlyProject) return false;
+
+    const presentAxes = ['x', 'y', 'z'].filter((ax) => rawTouches[ax](x, y, z)).length;
+    const dirCount = countRawDirsAt(x, y, z);
+
+    // 2-Way L-Block: strictly 2 dirs on 2 axes
+    if ((hasL || blockOnlyProject) && enabledJoints.l_block && dirCount === 2 && presentAxes === 2) {
+      return true;
+    }
+    // 3-Way Corner Block: strictly 3 dirs on 3 orthogonal axes (XYZ corner, NOT planar T)
+    if ((hasCorner || blockOnlyProject) && enabledJoints.corner_block && dirCount === 3 && presentAxes === 3) {
+      return true;
+    }
+    return false;
+  };
+
+  // Detect 3-Way Corner Insertion (三维连接件) at a 3-axis corner so the Y post
+  // is shortened by its base plate thickness (2020: 5 mm, 3030: 6 mm, 4040: 9.5 mm).
+  const ciSpec = getCornerInsertionSpec(p);
+  const isCornerInsertionAt = (x, y, z) => {
+    if (!enabledJoints.corner_insertion) return false;
+    const entry = jointConnMap[`${round2(x)}|${round2(y)}|${round2(z)}`];
+    let hasCI = entry === 'corner_insertion';
+    if (!hasCI && entry && typeof entry === 'object') {
+      const vals = Object.values(entry).filter((v) => v && v !== 'none');
+      hasCI = vals.length > 0 && vals.every((v) => v === 'corner_insertion');
+    }
+    if (!hasCI) return false;
+    const presentAxes = ['x', 'y', 'z'].filter((ax) => rawTouches[ax](x, y, z)).length;
+    const dirCount = countRawDirsAt(x, y, z);
+    return dirCount === 3 && presentAxes === 3;
+  };
+
+  // Single unified resolver: decides which axis owns the p×p×p cube at (x, y, z),
+  // or returns 'block' when a p×p×p L-Block / T-Block cube occupies the node (so all rails butt -p/2).
+  const resolveWinnerAt = (x, y, z) => {
+    const present = ['x', 'y', 'z'].filter((ax) => rawTouches[ax](x, y, z));
+    if (present.length === 0) return null;
+    if (present.length === 1) return present[0];
+
+    if (isBlockNodeAt(x, y, z)) return 'block';
+
+    const ov = getValidPriority(x, y, z);
+    if (ov) return ov;
+
+    const pt = { x, y, z };
+    const [oLo, oHi] = outerMinMax[primaryAxis];
+    const primaryAtOuter =
+      Math.abs(pt[primaryAxis] - oLo) < EPS || Math.abs(pt[primaryAxis] - oHi) < EPS;
+    if (present.includes(primaryAxis) && (rawPassesStrictly[primaryAxis](x, y, z) || primaryAtOuter)) {
+      return primaryAxis;
+    }
+
+    const passing = present.filter((ax) => rawPassesStrictly[ax](x, y, z));
+    if (passing.length > 0) {
+      passing.sort((a, b) => axisRank[a] - axisRank[b]);
+      return passing[0];
+    }
+
+    present.sort((a, b) => axisRank[a] - axisRank[b]);
+    return present[0];
+  };
+
+  const collectSplitPoints = (axis, fixedA, fixedB, start, end) => {
     const cuts = [];
-    for (const yb of yBars) {
-      if (Math.abs(yb.z - z) >= EPS || yb.x <= start + EPS || yb.x >= end - EPS) continue;
-      if (yb.start > y + EPS || yb.end < y - EPS) continue;
-      const ov = getValidPriority(yb.x, y, z);
-      if (ov === 'x') continue;
-      if (ov === 'y') {
-        cuts.push(yb.x);
-      } else if (ov === null) {
-        if ((yb.start < y - EPS && yb.end > y + EPS) || atFloorOrTop) {
+    if (axis === 'y') {
+      const x = fixedA, z = fixedB;
+      for (const xb of rawByAxis.x) {
+        if (Math.abs(xb.z - z) >= EPS || xb.y <= start + EPS || xb.y >= end - EPS) continue;
+        if (xb.start <= x + EPS && xb.end >= x - EPS && resolveWinnerAt(x, xb.y, z) !== 'y') {
+          cuts.push(xb.y);
+        }
+      }
+      for (const zb of rawByAxis.z) {
+        if (Math.abs(zb.x - x) >= EPS || zb.y <= start + EPS || zb.y >= end - EPS) continue;
+        if (zb.start <= z + EPS && zb.end >= z - EPS && resolveWinnerAt(x, zb.y, z) !== 'y') {
+          cuts.push(zb.y);
+        }
+      }
+    } else if (axis === 'x') {
+      const y = fixedA, z = fixedB;
+      for (const yb of rawByAxis.y) {
+        if (Math.abs(yb.z - z) >= EPS || yb.x <= start + EPS || yb.x >= end - EPS) continue;
+        if (yb.start <= y + EPS && yb.end >= y - EPS && resolveWinnerAt(yb.x, y, z) !== 'x') {
           cuts.push(yb.x);
         }
       }
-    }
-    for (const zb of rawZ) {
-      if (Math.abs(zb.y - y) >= EPS || zb.x <= start + EPS || zb.x >= end - EPS) continue;
-      if (zb.start <= z + EPS && zb.end >= z - EPS && getValidPriority(zb.x, y, z) === 'z') {
-        cuts.push(zb.x);
+      for (const zb of rawByAxis.z) {
+        if (Math.abs(zb.y - y) >= EPS || zb.x <= start + EPS || zb.x >= end - EPS) continue;
+        if (zb.start <= z + EPS && zb.end >= z - EPS && resolveWinnerAt(zb.x, y, z) !== 'x') {
+          cuts.push(zb.x);
+        }
       }
-    }
-    for (const [s, e] of splitIntervalAt(start, end, cuts)) xBars.push({ y, z, start: s, end: e });
-  }
-
-  const zBars = [];
-  for (const { x, y, start, end } of rawZ) {
-    const atFloorOrTop = Math.abs(y - by0) < EPS || Math.abs(y - by1) < EPS;
-    const cuts = [];
-    for (const yb of yBars) {
-      if (Math.abs(yb.x - x) >= EPS || yb.z <= start + EPS || yb.z >= end - EPS) continue;
-      if (yb.start > y + EPS || yb.end < y - EPS) continue;
-      const ov = getValidPriority(x, y, yb.z);
-      if (ov === 'z') continue;
-      if (ov === 'y') {
-        cuts.push(yb.z);
-      } else if (ov === null) {
-        if ((yb.start < y - EPS && yb.end > y + EPS) || atFloorOrTop) {
+    } else {
+      const x = fixedA, y = fixedB;
+      for (const yb of rawByAxis.y) {
+        if (Math.abs(yb.x - x) >= EPS || yb.z <= start + EPS || yb.z >= end - EPS) continue;
+        if (yb.start <= y + EPS && yb.end >= y - EPS && resolveWinnerAt(x, y, yb.z) !== 'z') {
           cuts.push(yb.z);
         }
       }
-    }
-    for (const xb of xBars) {
-      if (Math.abs(xb.y - y) >= EPS || xb.z <= start + EPS || xb.z >= end - EPS) continue;
-      if (xb.start > x + EPS || xb.end < x - EPS) continue;
-      const ov = getValidPriority(x, y, xb.z);
-      if (ov === 'z') continue;
-      if (ov === 'x') {
-        cuts.push(xb.z);
-      } else if (ov === null && xb.start < x - EPS && xb.end > x + EPS) {
-        cuts.push(xb.z);
+      for (const xb of rawByAxis.x) {
+        if (Math.abs(xb.y - y) >= EPS || xb.z <= start + EPS || xb.z >= end - EPS) continue;
+        if (xb.start <= x + EPS && xb.end >= x - EPS && resolveWinnerAt(x, y, xb.z) !== 'z') {
+          cuts.push(xb.z);
+        }
       }
     }
-    for (const [s, e] of splitIntervalAt(start, end, cuts)) {
+    return cuts;
+  };
+
+  const yBars = [];
+  for (const { x, z, start, end } of rawByAxis.y) {
+    for (const [s, e] of splitIntervalAt(start, end, collectSplitPoints('y', x, z, start, end))) {
+      yBars.push({ x, z, start: s, end: e });
+    }
+  }
+
+  const xBars = [];
+  for (const { y, z, start, end } of rawByAxis.x) {
+    for (const [s, e] of splitIntervalAt(start, end, collectSplitPoints('x', y, z, start, end))) {
+      xBars.push({ y, z, start: s, end: e });
+    }
+  }
+
+  const zBars = [];
+  for (const { x, y, start, end } of rawByAxis.z) {
+    for (const [s, e] of splitIntervalAt(start, end, collectSplitPoints('z', x, y, start, end))) {
       zBars.push({ x, y, start: s, end: e });
     }
   }
@@ -438,35 +577,13 @@ function rebuildEdgesFromCells(topology) {
 
   const isOuterCoord = (val, lo, hi) => Math.abs(val - lo) < EPS || Math.abs(val - hi) < EPS;
 
-  const hasPerpThroughY = (x, y, z) => {
-    const ov = getValidPriority(x, y, z);
-    if (ov === 'y') return false;
-    if (ov === 'x' || ov === 'z') return true;
-    return (
-      xBars.some((xb) => Math.abs(xb.y - y) < EPS && Math.abs(xb.z - z) < EPS && xb.start < x - EPS && xb.end > x + EPS) ||
-      zBars.some((zb) => Math.abs(zb.x - x) < EPS && Math.abs(zb.y - y) < EPS && zb.start < z - EPS && zb.end > z + EPS)
-    );
+  const endButtsAt = (axis, x, y, z) => {
+    const winner = resolveWinnerAt(x, y, z);
+    return winner !== null && winner !== axis;
   };
-
-  const hasSupportAtXEnd = (x, y, z) => {
-    const ov = getValidPriority(x, y, z);
-    if (ov === 'x') return false;
-    if (ov === 'y' || ov === 'z') return true;
-    return (
-      yBars.some((yb) => Math.abs(yb.x - x) < EPS && Math.abs(yb.z - z) < EPS && yb.start <= y + EPS && yb.end >= y - EPS) ||
-      zBars.some((zb) => Math.abs(zb.x - x) < EPS && Math.abs(zb.y - y) < EPS && zb.start < z - EPS && zb.end > z + EPS)
-    );
-  };
-
-  const hasSupportAtZEnd = (x, y, z) => {
-    const ov = getValidPriority(x, y, z);
-    if (ov === 'z') return false;
-    if (ov === 'y' || ov === 'x') return true;
-    return (
-      yBars.some((yb) => Math.abs(yb.x - x) < EPS && Math.abs(yb.z - z) < EPS && yb.start <= y + EPS && yb.end >= y - EPS) ||
-      xBars.some((xb) => Math.abs(xb.y - y) < EPS && Math.abs(xb.z - z) < EPS && xb.start <= x + EPS && xb.end >= x - EPS)
-    );
-  };
+  const hasPerpThroughY = (x, y, z) => endButtsAt('y', x, y, z);
+  const hasSupportAtXEnd = (x, y, z) => endButtsAt('x', x, y, z);
+  const hasSupportAtZEnd = (x, y, z) => endButtsAt('z', x, y, z);
 
   for (const b of yBars) {
     const ptA = { x: b.x, y: b.start, z: b.z };
@@ -474,8 +591,11 @@ function rebuildEdgesFromCells(topology) {
     const startButts = hasPerpThroughY(b.x, b.start, b.z);
     const endButts = hasPerpThroughY(b.x, b.end, b.z);
 
-    const physStart = startButts ? b.start + hp : b.start - hp;
-    const physEnd = endButts ? b.end - hp : b.end + hp;
+    const startTrimCI = !startButts && isCornerInsertionAt(b.x, b.start, b.z) ? ciSpec.baseThickness : 0;
+    const endTrimCI = !endButts && isCornerInsertionAt(b.x, b.end, b.z) ? ciSpec.baseThickness : 0;
+
+    const physStart = startButts ? b.start + hp : b.start - hp + startTrimCI;
+    const physEnd = endButts ? b.end - hp : b.end + hp - endTrimCI;
     const cutLength = round2(physEnd - physStart);
     if (cutLength < 2) continue;
 
@@ -581,7 +701,77 @@ function rebuildEdgesFromCells(topology) {
     }
     topology.customNodes = keptCustomNodes;
   }
-  topology.warnings = detectRailCollisions(topology);
+
+  // Auto-split any rail longer than stockBarLengthMm using Straight T-Slot Bar Extender (一字条)
+  const stockBarLen = Number(topology.stockBarLengthMm) || 2000;
+  const oversizeWarnings = [];
+  if (stockBarLen >= 300) {
+    const splitEdges = [];
+    for (const edge of topology.edges) {
+      if (edge.cutLength <= stockBarLen + EPS) {
+        splitEdges.push(edge);
+        continue;
+      }
+      if (!enabledJoints.inline_extender) {
+        oversizeWarnings.push(
+          `Rail ${edge.id} (${edge.axis.toUpperCase()} ${edge.cutLength} mm) exceeds Stock Bar Length (${stockBarLen} mm) — enable Straight T-Slot Bar Extender (一字条) in Project Joints.`
+        );
+        splitEdges.push(edge);
+        continue;
+      }
+
+      const nA = getNode(topology, edge.from);
+      const nB = getNode(topology, edge.to);
+      if (!nA || !nB) {
+        splitEdges.push(edge);
+        continue;
+      }
+
+      const ax = edge.axis;
+      const segCount = Math.ceil(edge.cutLength / stockBarLen);
+      const asc = nB[ax] >= nA[ax];
+      const startNode = asc ? nA : nB;
+      const endNode = asc ? nB : nA;
+      const physStart = round2(edge.center[ax] - edge.cutLength / 2);
+      const physEnd = round2(edge.center[ax] + edge.cutLength / 2);
+      const segLen = round2(edge.cutLength / segCount);
+
+      let prevNode = startNode;
+      let cursor = physStart;
+
+      for (let s = 0; s < segCount; s++) {
+        const isLast = s === segCount - 1;
+        const nextCoord = isLast ? physEnd : round2(cursor + segLen);
+        let nextNode = endNode;
+        if (!isLast) {
+          const pt = { x: edge.center.x, y: edge.center.y, z: edge.center.z };
+          pt[ax] = nextCoord;
+          nextNode = findOrCreateNode(topology, pt, 'inline_extender');
+          nextNode.inlineExtender = true;
+          nextNode.inlineAxis = ax;
+        }
+        const pieceCut = round2(nextCoord - cursor);
+        const pieceCenter = { x: edge.center.x, y: edge.center.y, z: edge.center.z };
+        pieceCenter[ax] = round2((cursor + nextCoord) / 2);
+
+        splitEdges.push({
+          ...edge,
+          id: s === 0 ? edge.id : `e${topology._nextId.edge++}`,
+          from: prevNode.id,
+          to: nextNode.id,
+          centerlineLength: round2(distance(prevNode, nextNode)),
+          cutLength: pieceCut,
+          center: pieceCenter,
+          extendedSegment: true,
+        });
+        prevNode = nextNode;
+        cursor = nextCoord;
+      }
+    }
+    topology.edges = splitEdges;
+  }
+
+  topology.warnings = [...detectRailCollisions(topology), ...oversizeWarnings];
 }
 
 function splitPanelsByEdge(topology, edge) {
@@ -627,11 +817,32 @@ function splitPanelsByEdge(topology, edge) {
     const clearA = computeClearOpening(panel.axis, boundsA, topology.profile);
     const clearB = computeClearOpening(panel.axis, boundsB, topology.profile);
 
+    const makeChildPanel = (childId, childBounds, childClear) => {
+      const child = {
+        ...panel,
+        id: childId,
+        bounds: childBounds,
+        clearOpening: childClear,
+      };
+      if (child.mount === 'flush' && Array.isArray(child.flushArms) && child.flushArms.length > 0) {
+        const screwed = child.flushMethod !== 'arm_screwless';
+        child.flushArms = createDefaultFlushArms(child, topology, { screwed });
+      }
+      if (
+        child.enabled !== false &&
+        child.mount === 'flush' &&
+        (child.flushMethod || 'insertion_holed') === 'insertion_holed'
+      ) {
+        convertPanelCornersToInsertionHoled(topology, child);
+      }
+      return child;
+    };
+
     if (clearA.u >= MIN_PANEL_CLEAR && clearA.v >= MIN_PANEL_CLEAR) {
-      nextPanels.push({ ...panel, id: `${panel.id}_${sufA}`, bounds: boundsA, clearOpening: clearA });
+      nextPanels.push(makeChildPanel(`${panel.id}_${sufA}`, boundsA, clearA));
     }
     if (clearB.u >= MIN_PANEL_CLEAR && clearB.v >= MIN_PANEL_CLEAR) {
-      nextPanels.push({ ...panel, id: `${panel.id}_${sufB}`, bounds: boundsB, clearOpening: clearB });
+      nextPanels.push(makeChildPanel(`${panel.id}_${sufB}`, boundsB, clearB));
     }
   }
 
@@ -775,6 +986,10 @@ function pruneFloatingPanels(topology) {
       if (allowedDirs.length === 0) {
         panel.mount = 'flush';
         panel.mergedOverlay = false;
+        panel.flushMethod = panel.flushMethod || 'insertion_holed';
+        if (panel.enabled !== false && panel.flushMethod === 'insertion_holed') {
+          convertPanelCornersToInsertionHoled(topology, panel);
+        }
       } else if (!allowedDirs.includes(panel.overlayDir)) {
         panel.overlayDir = allowedDirs[0];
       }
@@ -943,6 +1158,11 @@ export function createBoxTopology({ width = 600, depth = 400, height = 800, prof
     customRails: [],
     deletedRails: [],
     jointConnections: {},
+    enabledJointTypes: { ...DEFAULT_ENABLED_JOINTS },
+    stockBarLengthMm: 2000,
+    accessories: {},
+    railAccessories: [],
+    axisPriority: ['y', 'x', 'z'],
     nodePriorities: {},
     warnings: [],
     _nextId: { node: 0, edge: 0, partition: 0, merge: 0, deletedRail: 0, customRail: 0 },
@@ -1451,7 +1671,7 @@ export function resizeCell(topology, cellId, axis, targetClearMm) {
   return moveCellFace(topology, cellId, axis, 'max', cell.bounds[a0] + p + targetClearMm);
 }
 
-export function splitCell(topology, cellId, axis, ratio = 0.5, { mount = 'flush', enabled = true } = {}) {
+export function splitCell(topology, cellId, axis, ratio = 0.5, { mount = 'flush', enabled = true, flushMethod } = {}) {
   if (!['x', 'y', 'z'].includes(axis)) {
     throw new Error(`Axis must be 'x', 'y', or 'z' (got '${axis}').`);
   }
@@ -1526,6 +1746,16 @@ export function splitCell(topology, cellId, axis, ratio = 0.5, { mount = 'flush'
   topology.cells.splice(cellIndex, 1, childA, childB);
 
   syncEdgesAndPanels(topology);
+
+  if (actualEnabled && actualMount === 'flush') {
+    const targetMethod = FLUSH_METHODS[flushMethod] ? flushMethod : 'insertion_holed';
+    const matching = topology.panels.filter(
+      (pn) => pn.id === panel.id || pn.partitionId === partitionId
+    );
+    for (const mp of matching) {
+      setPanelFlushMethod(topology, mp.id, targetMethod);
+    }
+  }
 
   return { panel, cells: [childA, childB] };
 }
@@ -1649,7 +1879,7 @@ export function mergeCells(topology, cellIdA, cellIdB) {
   return { mergedCell };
 }
 
-export function setPanelMount(topology, panelId, mount) {
+export function setPanelMount(topology, panelId, mount, { flushMethod } = {}) {
   if (!PANEL_MOUNTS[mount]) {
     throw new Error(`Invalid mount '${mount}'. Use: ${Object.keys(PANEL_MOUNTS).join(', ')}.`);
   }
@@ -1680,19 +1910,148 @@ export function setPanelMount(topology, panelId, mount) {
 
   panel.mount = mount;
   if (mount !== 'overlay') panel.mergedOverlay = false;
+  if (mount === 'flush') {
+    const targetMethod = FLUSH_METHODS[flushMethod]
+      ? flushMethod
+      : FLUSH_METHODS[panel.flushMethod]
+        ? panel.flushMethod
+        : 'insertion_holed';
+    setPanelFlushMethod(topology, panel.id, targetMethod);
+  } else {
+    panel.flushArms = [];
+  }
   return panel;
 }
 
-export function setPanelMaterial(topology, panelId, { materialId, thickness } = {}) {
+export function setPanelFlushMethod(topology, panelId, method) {
+  if (!FLUSH_METHODS[method]) {
+    throw new Error(`Invalid flush method '${method}'. Use: ${Object.keys(FLUSH_METHODS).join(', ')}.`);
+  }
   const panel = topology.panels.find((p) => p.id === panelId);
   if (!panel) throw new Error(`Panel '${panelId}' not found.`);
+
+  panel.mount = 'flush';
+  panel.mergedOverlay = false;
+  const prevMethod = panel.flushMethod;
+  panel.flushMethod = method;
+
+  if (method === 'insertion_holed') {
+    panel.flushArms = [];
+    const conv = convertPanelCornersToInsertionHoled(topology, panel);
+    return { panel, convertedCorners: conv.convertedCount };
+  }
+
+  const screwed = method === 'arm_screwed';
+  const wasArms = prevMethod === 'arm_screwed' || prevMethod === 'arm_screwless';
+  if (wasArms && Array.isArray(panel.flushArms) && panel.flushArms.length > 0) {
+    panel.flushArms = panel.flushArms.map((a) => ({ ...a, screwed }));
+  } else {
+    panel.flushArms = createDefaultFlushArms(panel, topology, { screwed });
+  }
+  return { panel, convertedCorners: 0 };
+}
+
+export function moveFlushArm(topology, panelId, armId, { deltaMm = 0, targetCenter = null, snapMm = 0 } = {}) {
+  const panel = topology.panels.find((p) => p.id === panelId && p.enabled !== false);
+  if (!panel || !Array.isArray(panel.flushArms)) throw new Error('Panel or flush arm not found.');
+  const arm = panel.flushArms.find((a) => a.id === armId);
+  if (!arm) throw new Error(`Flush arm '${armId}' not found.`);
+
+  const geom = computeFlushArmGeometry(panel, arm, topology);
+  const spanRange = geom.maxCenter - geom.minCenter;
+  if (spanRange <= EPS) return { panel, arm, centerSlide: geom.centerSlide };
+
+  let nextCenter = targetCenter != null ? Number(targetCenter) : geom.centerSlide + Number(deltaMm || 0);
+  if (snapMm > 0) {
+    const rel = nextCenter - geom.clearLo;
+    nextCenter = geom.clearLo + Math.round(rel / snapMm) * snapMm;
+  }
+  nextCenter = Math.max(geom.minCenter, Math.min(geom.maxCenter, round2(nextCenter)));
+  arm.pos = Math.round(((nextCenter - geom.minCenter) / spanRange) * 10000) / 10000;
+  return { panel, arm, centerSlide: nextCenter };
+}
+
+export function deleteFlushArm(topology, panelId, armId) {
+  const panel = topology.panels.find((p) => p.id === panelId);
+  if (!panel || !Array.isArray(panel.flushArms)) throw new Error('Panel or flush arm not found.');
+  const idx = panel.flushArms.findIndex((a) => a.id === armId);
+  if (idx === -1) throw new Error(`Flush arm '${armId}' not found.`);
+  const [removed] = panel.flushArms.splice(idx, 1);
+  return { panel, removed };
+}
+
+export function addFlushArm(topology, panelId, side, { screwed } = {}) {
+  if (!FLUSH_SIDES.includes(side)) throw new Error(`Invalid arm side '${side}'.`);
+  const panel = topology.panels.find((p) => p.id === panelId);
+  if (!panel) throw new Error(`Panel '${panelId}' not found.`);
+  if (panel.mount !== 'flush') throw new Error('Support arms can only be added to Flush panels.');
+
+  const isScrewed =
+    typeof screwed === 'boolean' ? screwed : panel.flushMethod !== 'arm_screwless';
+  if (panel.flushMethod !== 'arm_screwed' && panel.flushMethod !== 'arm_screwless') {
+    panel.flushMethod = isScrewed ? 'arm_screwed' : 'arm_screwless';
+  }
+  panel.flushArms = Array.isArray(panel.flushArms) ? panel.flushArms : [];
+
+  const defaults = createDefaultFlushArms(panel, topology, { screwed: isScrewed });
+  const tmpl = defaults.find((a) => a.side === side) || defaults[0];
+  const existingOnSide = panel.flushArms.filter((a) => a.side === side);
+  const pos = existingOnSide.length === 0 ? 0.5 : existingOnSide.length === 1 ? 0.25 : 0.75;
+  const arm = {
+    id: `${panel.id}_arm_${side}_${Date.now().toString(36).slice(-4)}${Math.floor(Math.random() * 100)}`,
+    side,
+    pos,
+    length: tmpl.length,
+    screwed: isScrewed,
+  };
+  panel.flushArms.push(arm);
+  return { panel, arm };
+}
+
+export function setFlushArmScrewed(topology, panelId, armId, screwed) {
+  const panel = topology.panels.find((p) => p.id === panelId);
+  if (!panel || !Array.isArray(panel.flushArms)) throw new Error('Panel or flush arm not found.');
+  const arm = panel.flushArms.find((a) => a.id === armId);
+  if (!arm) throw new Error(`Flush arm '${armId}' not found.`);
+  arm.screwed = Boolean(screwed);
+  if (panel.flushArms.every((a) => a.screwed)) panel.flushMethod = 'arm_screwed';
+  else if (panel.flushArms.every((a) => !a.screwed)) panel.flushMethod = 'arm_screwless';
+  return { panel, arm };
+}
+
+function materialFamilyBase(preset) {
+  if (!preset || preset.id === 'unassigned') return 'unassigned';
+  return preset.name.replace(/\s*\(\s*\d+(?:\.\d+)?\s*mm\s*\)\s*$/i, '').trim() || preset.id;
+}
+
+export function setPanelMaterial(topology, panelId, { materialId, thickness, colorHex } = {}) {
+  const panel = topology.panels.find((p) => p.id === panelId);
+  if (!panel) throw new Error(`Panel '${panelId}' not found.`);
+
+  const prevPreset = getMaterialPreset(panel.materialId);
 
   if (materialId) {
     const preset = getMaterialPreset(materialId);
     panel.materialId = preset.id;
     panel.thickness = Number.isFinite(thickness) && thickness > 0 ? round2(thickness) : preset.thickness;
+    if (preset.category !== 'acrylic') {
+      delete panel.colorHex;
+    } else if (colorHex === undefined && materialFamilyBase(prevPreset) !== materialFamilyBase(preset)) {
+      delete panel.colorHex;
+    }
   } else if (Number.isFinite(thickness) && thickness > 0) {
     panel.thickness = round2(thickness);
+  }
+
+  if (colorHex !== undefined) {
+    const activePreset = getMaterialPreset(panel.materialId);
+    if (activePreset.category === 'acrylic') {
+      const norm = normalizeHexColor(colorHex);
+      if (norm) panel.colorHex = norm;
+      else delete panel.colorHex;
+    } else {
+      delete panel.colorHex;
+    }
   }
 
   // Idiot-proof guard: auto-switch Slot -> Flush if chosen material is too thick for the T-slot
@@ -1763,6 +2122,13 @@ export function mergeOverlayPanels(topology, panelIdA, panelIdB) {
     overlayDir: getOverlayDir(a, topology),
     materialId: useB ? matB.id : matA.id,
     thickness: useB ? matB.thickness : matA.thickness,
+    ...(useB
+      ? matB.customColorHex
+        ? { colorHex: matB.customColorHex }
+        : {}
+      : matA.customColorHex
+        ? { colorHex: matA.customColorHex }
+        : {}),
     bounds: newBounds,
     clearOpening: computeClearOpening(a.axis, newBounds, topology.profile),
   };
@@ -2608,7 +2974,7 @@ export function findFramedOpeningsForNode(topology, nodeId) {
   );
 }
 
-export function addOpeningPanel(topology, opening, { mount = 'flush', materialId = null, thickness = null } = {}) {
+export function addOpeningPanel(topology, opening, { mount = 'flush', materialId = null, thickness = null, flushMethod = null } = {}) {
   if (!opening || !opening.bounds || !['x', 'y', 'z'].includes(opening.axis)) {
     throw new Error('Invalid framed opening.');
   }
@@ -2696,11 +3062,20 @@ export function addOpeningPanel(topology, opening, { mount = 'flush', materialId
 
   syncPanelsOnly(topology);
 
-  const finalPanel =
-    topology.panels.find((pn) => pn.id === targetPanelId) ||
-    (targetPartitionId ? topology.panels.find((pn) => pn.partitionId === targetPartitionId) : null);
+  const matchingPanels = topology.panels.filter(
+    (pn) => pn.id === targetPanelId || (targetPartitionId && pn.partitionId === targetPartitionId)
+  );
 
-  return { panelId: finalPanel?.id || null };
+  if (safeMount === 'flush') {
+    const targetMethod = FLUSH_METHODS[flushMethod] ? flushMethod : 'insertion_holed';
+    for (const mp of matchingPanels) {
+      setPanelFlushMethod(topology, mp.id, targetMethod);
+    }
+  }
+
+  const finalPanel = matchingPanels[0] || null;
+
+  return { panelId: finalPanel?.id || null, panelIds: matchingPanels.map((p) => p.id) };
 }
 
 export function deleteOpeningPanel(topology, openingOrPanelId) {
@@ -2860,7 +3235,88 @@ export function moveRails(topology, edgeIds, moveAxis, deltaMm) {
   }
 }
 
-// --- Per-Node Rail Through-Priority Override (Y / X / Z) ---
+// --- Global & Per-Node Rail Through-Priority (Y / X / Z) ---
+
+export const DEFAULT_AXIS_PRIORITY = ['y', 'x', 'z'];
+
+export function normalizeAxisPriority(order) {
+  const arr = Array.isArray(order)
+    ? order.map((a) => String(a || '').toLowerCase())
+    : typeof order === 'string'
+      ? order.toLowerCase().replace(/[^xyz]/g, '').split('')
+      : [];
+  const valid = arr.filter((a, idx) => ['x', 'y', 'z'].includes(a) && arr.indexOf(a) === idx);
+  if (valid.length === 3) return valid;
+  return [...DEFAULT_AXIS_PRIORITY];
+}
+
+export function getGlobalAxisPriority(topology) {
+  return normalizeAxisPriority(topology?.axisPriority);
+}
+
+export function setGlobalAxisPriority(topology, order, { clearNodeOverrides = false } = {}) {
+  if (!topology) return topology;
+  topology.axisPriority = normalizeAxisPriority(order);
+  if (clearNodeOverrides) {
+    topology.nodePriorities = {};
+  }
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+export function setProjectEnabledJointTypes(topology, patch) {
+  if (!topology) return topology;
+  const current = getEnabledJointTypes(topology);
+  const merged = normalizeEnabledJointTypes({ ...current, ...(patch || {}) });
+  topology.enabledJointTypes = merged;
+
+  // Clean up any explicit overrides in jointConnections that reference a disabled joint type
+  if (topology.jointConnections) {
+    for (const [ck, entry] of Object.entries(topology.jointConnections)) {
+      if (typeof entry === 'string') {
+        if (entry !== 'none' && !merged[entry]) {
+          delete topology.jointConnections[ck];
+        }
+      } else if (entry && typeof entry === 'object') {
+        let hasDisabled = false;
+        const nextMap = {};
+        for (const [pk, val] of Object.entries(entry)) {
+          if (val === 'none' || merged[val]) {
+            nextMap[pk] = val;
+          } else {
+            hasDisabled = true;
+          }
+        }
+        if (hasDisabled) {
+          if (Object.keys(nextMap).length === 0) delete topology.jointConnections[ck];
+          else topology.jointConnections[ck] = nextMap;
+        }
+      }
+    }
+  }
+
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+export function resyncTopologyEdges(topology) {
+  if (!topology) return topology;
+  syncEdgesAndPanels(topology);
+  return topology;
+}
+
+export function getStockBarLength(topology) {
+  const v = Number(topology?.stockBarLengthMm);
+  return Number.isFinite(v) && v >= 300 ? round2(v) : 2000;
+}
+
+export function setStockBarLength(topology, lengthMm) {
+  if (!topology) return topology;
+  const clamped = Math.max(300, Math.min(6000, Math.round(Number(lengthMm) || 2000)));
+  topology.stockBarLengthMm = clamped;
+  syncEdgesAndPanels(topology);
+  return topology;
+}
 
 function nodeCoordKeyLocal(node) {
   return `${round2(node.x)}|${round2(node.y)}|${round2(node.z)}`;
@@ -2904,7 +3360,8 @@ export function getNodeRailPriority(topology, nodeId) {
       ? rawOv
       : null;
 
-  const axisOrder = { y: 0, x: 1, z: 2 };
+  const gOrder = getGlobalAxisPriority(topology);
+  const axisOrder = { [gOrder[0]]: 0, [gOrder[1]]: 1, [gOrder[2]]: 2 };
   const axes = [...axesSet].sort((a, b) => axisOrder[a] - axisOrder[b]);
 
   return {
@@ -2942,4 +3399,407 @@ export function setNodeRailPriority(topology, nodeId, axis) {
     ) || null;
 
   return { node: refreshedNode };
+}
+
+export function getRailCapStatus(topology, edgeIds) {
+  const ids = Array.isArray(edgeIds) ? edgeIds : edgeIds ? [edgeIds] : [];
+  const edges = (topology?.edges || []).filter((e) => ids.includes(e.id));
+  if (edges.length === 0) {
+    return {
+      canCap: false,
+      mixedAxes: false,
+      axis: null,
+      totalJointNodes: 0,
+      cappingCount: 0,
+      allCapping: false,
+      overrideCount: 0,
+    };
+  }
+
+  const axes = [...new Set(edges.map((e) => e.axis))];
+  if (axes.length !== 1) {
+    return {
+      canCap: false,
+      mixedAxes: true,
+      axis: null,
+      totalJointNodes: 0,
+      cappingCount: 0,
+      allCapping: false,
+      overrideCount: 0,
+    };
+  }
+
+  const axis = axes[0];
+  const [u, v] = ['x', 'y', 'z'].filter((k) => k !== axis);
+  const nodeMap = new Map((topology.nodes || []).map((n) => [n.id, n]));
+  const touchedNodes = new Map();
+
+  for (const edge of edges) {
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+    const lo = Math.min(a[axis], b[axis]);
+    const hi = Math.max(a[axis], b[axis]);
+    for (const node of topology.nodes) {
+      if (Math.abs(node[u] - a[u]) > EPS || Math.abs(node[v] - a[v]) > EPS) continue;
+      if (node[axis] < lo - EPS || node[axis] > hi + EPS) continue;
+      touchedNodes.set(node.id, node);
+    }
+  }
+
+  let totalJointNodes = 0;
+  let cappingCount = 0;
+  let overrideCount = 0;
+
+  for (const node of touchedNodes.values()) {
+    const prio = getNodeRailPriority(topology, node.id);
+    if (prio.axes.length < 2) continue;
+    totalJointNodes += 1;
+    if (prio.effectiveAxis === axis) cappingCount += 1;
+    if (prio.override !== null) overrideCount += 1;
+  }
+
+  return {
+    canCap: totalJointNodes > 0,
+    mixedAxes: false,
+    axis,
+    totalJointNodes,
+    cappingCount,
+    allCapping: totalJointNodes > 0 && cappingCount === totalJointNodes,
+    overrideCount,
+  };
+}
+
+export function setRailsCapOthers(topology, edgeIds, { reset = false } = {}) {
+  const ids = Array.isArray(edgeIds) ? edgeIds : edgeIds ? [edgeIds] : [];
+  const edges = (topology?.edges || []).filter((e) => ids.includes(e.id));
+  if (edges.length === 0) throw new Error('No rail selected.');
+
+  const nodeMap = new Map((topology.nodes || []).map((n) => [n.id, n]));
+  const targets = [];
+  const nodeAxisUpdates = new Map(); // coordKey -> axis
+
+  for (const edge of edges) {
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+    const ax = edge.axis;
+    const [u, v] = ['x', 'y', 'z'].filter((k) => k !== ax);
+    const lo = round2(Math.min(a[ax], b[ax]));
+    const hi = round2(Math.max(a[ax], b[ax]));
+    targets.push({ axis: ax, uAx: u, vAx: v, u: round2(a[u]), v: round2(a[v]), lo, hi });
+
+    for (const node of topology.nodes) {
+      if (Math.abs(node[u] - a[u]) > EPS || Math.abs(node[v] - a[v]) > EPS) continue;
+      if (node[ax] < lo - EPS || node[ax] > hi + EPS) continue;
+      const prio = getNodeRailPriority(topology, node.id);
+      if (prio.axes.length < 2) continue;
+      nodeAxisUpdates.set(nodeCoordKeyLocal(node), ax);
+    }
+  }
+
+  topology.nodePriorities = topology.nodePriorities || {};
+  let updatedNodes = 0;
+  for (const [ck, ax] of nodeAxisUpdates.entries()) {
+    if (reset) {
+      if (ck in topology.nodePriorities) {
+        delete topology.nodePriorities[ck];
+        updatedNodes += 1;
+      }
+    } else {
+      if (topology.nodePriorities[ck] !== ax) updatedNodes += 1;
+      topology.nodePriorities[ck] = ax;
+    }
+  }
+
+  syncEdgesAndPanels(topology);
+
+  // Match updated edge IDs covering the original rail coordinates so selection stays locked on the right rail(s)
+  const newNodeMap = new Map((topology.nodes || []).map((n) => [n.id, n]));
+  const matchedEdgeIds = [];
+  for (const edge of topology.edges || []) {
+    const a = newNodeMap.get(edge.from);
+    const b = newNodeMap.get(edge.to);
+    if (!a || !b) continue;
+    const eLo = Math.min(a[edge.axis], b[edge.axis]);
+    const eHi = Math.max(a[edge.axis], b[edge.axis]);
+    const hit = targets.some(
+      (t) =>
+        t.axis === edge.axis &&
+        Math.abs(a[t.uAx] - t.u) < EPS &&
+        Math.abs(a[t.vAx] - t.v) < EPS &&
+        Math.min(eHi, t.hi) - Math.max(eLo, t.lo) > EPS
+    );
+    if (hit) matchedEdgeIds.push(edge.id);
+  }
+
+  return { updatedNodes, matchedEdgeIds };
+}
+
+// --- Floor Leg Clearance: Elevate, Cut, or Level All Floor Legs Together ---
+
+function shiftYAboveFloor(topology, hp, dy) {
+  if (Math.abs(dy) < EPS) return;
+  const p = topology.profile;
+  const mapY = (y) => (y > hp + EPS ? round2(y + dy) : round2(y));
+
+  for (const c of topology.cells) {
+    c.bounds.y0 = mapY(c.bounds.y0);
+    c.bounds.y1 = mapY(c.bounds.y1);
+  }
+  for (const pl of topology.panels || []) {
+    pl.bounds.y0 = mapY(pl.bounds.y0);
+    pl.bounds.y1 = mapY(pl.bounds.y1);
+    pl.coord = pl.bounds[`${pl.axis}0`];
+    pl.clearOpening = computeClearOpening(pl.axis, pl.bounds, p);
+  }
+
+  const remapRailList = (list) => {
+    if (!list?.length) return;
+    for (const r of list) {
+      if (r.axis === 'y') {
+        r.lo = mapY(r.lo);
+        r.hi = mapY(r.hi);
+      } else if (r.axis === 'x') {
+        r.u = mapY(r.u);
+      } else if (r.axis === 'z') {
+        r.v = mapY(r.v);
+      }
+    }
+  };
+  remapRailList(topology.customRails);
+  remapRailList(topology.deletedRails);
+
+  const remapMap = (mapObj) => {
+    if (!mapObj) return mapObj;
+    const next = {};
+    for (const [key, val] of Object.entries(mapObj)) {
+      const parts = key.split('|');
+      if (parts.length === 3 && parts.every((s) => Number.isFinite(Number(s)))) {
+        const x = round2(Number(parts[0]));
+        const y = mapY(Number(parts[1]));
+        const z = round2(Number(parts[2]));
+        next[`${x}|${y}|${z}`] = val;
+      } else {
+        next[key] = val;
+      }
+    }
+    return next;
+  };
+  if (topology.jointConnections) topology.jointConnections = remapMap(topology.jointConnections);
+  if (topology.nodePriorities) topology.nodePriorities = remapMap(topology.nodePriorities);
+  for (const cn of topology.customNodes || []) {
+    cn.y = mapY(cn.y);
+  }
+}
+
+function healUnevenTrimmedFloorLegs(topology) {
+  const hp = topology.profile / 2;
+  if (!topology.deletedRails?.length) return 0;
+
+  // Any vertical Y deletedRail starting at the floor (lo <= hp) on a column that still has geometry above it
+  // is a bottom-trimmed floor leg; removing it (and any redundant customRail fragment from trimRail) re-grounds the leg.
+  const trimmedCols = new Set();
+  for (const dr of topology.deletedRails) {
+    if (dr.axis === 'y' && dr.lo <= hp + EPS) {
+      trimmedCols.add(`${round2(dr.u)}|${round2(dr.v)}`);
+    }
+  }
+  if (trimmedCols.size === 0) return 0;
+
+  topology.deletedRails = topology.deletedRails.filter(
+    (dr) => !(dr.axis === 'y' && dr.lo <= hp + EPS && trimmedCols.has(`${round2(dr.u)}|${round2(dr.v)}`))
+  );
+  if (topology.customRails?.length) {
+    const maxCellY = Math.max(...topology.cells.map((c) => c.bounds.y1), hp);
+    topology.customRails = topology.customRails.filter((cr) => {
+      if (cr.axis !== 'y') return true;
+      if (!trimmedCols.has(`${round2(cr.u)}|${round2(cr.v)}`)) return true;
+      // Drop customRail fragments that sit inside the existing cell post span
+      return cr.hi > maxCellY + EPS;
+    });
+  }
+  return trimmedCols.size;
+}
+
+export function getFloorLegInfo(topology) {
+  if (!topology?.edges?.length) {
+    return {
+      hasOpenLegs: false,
+      hasFloorFrameRails: false,
+      legClearanceMm: 0,
+      lowestRailY: 0,
+      floorLegEdgeIds: [],
+      columnLegEdgeIds: [],
+      unevenLegCount: 0,
+    };
+  }
+
+  const p = topology.profile;
+  const hp = p / 2;
+  const maxY = topology.bounds.height - hp;
+  const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+
+  let hasFloorFrameRails = false;
+  let lowestHorizontalY = Infinity;
+  const floorLegEdgeIds = [];
+  const lowestByCol = new Map();
+
+  for (const edge of topology.edges) {
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+
+    if (edge.axis !== 'y') {
+      const y = round2((a.y + b.y) / 2);
+      if (y <= hp + EPS) {
+        hasFloorFrameRails = true;
+      } else {
+        lowestHorizontalY = Math.min(lowestHorizontalY, y);
+      }
+    } else {
+      const lo = Math.min(a.y, b.y);
+      if (lo <= hp + EPS) {
+        floorLegEdgeIds.push(edge.id);
+      }
+      const colKey = `${round2(a.x)}|${round2(a.z)}`;
+      const prev = lowestByCol.get(colKey);
+      if (!prev || lo < prev.minLo) {
+        lowestByCol.set(colKey, { minLo: lo, edgeId: edge.id });
+      }
+    }
+  }
+
+  const columnLegEdgeIds = [...lowestByCol.values()].map((v) => v.edgeId);
+  const unevenLegCount = [...lowestByCol.values()].filter((v) => v.minLo > hp + EPS).length;
+
+  const hasOpenLegs =
+    !hasFloorFrameRails && Number.isFinite(lowestHorizontalY) && lowestHorizontalY <= maxY + EPS;
+  const legClearanceMm = hasOpenLegs ? Math.max(0, round2(lowestHorizontalY - hp)) : 0;
+
+  return {
+    hasOpenLegs,
+    hasFloorFrameRails,
+    legClearanceMm,
+    lowestRailY: Number.isFinite(lowestHorizontalY) ? lowestHorizontalY : maxY,
+    floorLegEdgeIds,
+    columnLegEdgeIds,
+    unevenLegCount,
+  };
+}
+
+export function setFloorLegClearance(topology, targetClearanceMm) {
+  if (!topology) return { legClearanceMm: 0, healedCount: 0 };
+  const p = topology.profile;
+  const hp = p / 2;
+
+  let target = round2(Number(targetClearanceMm) || 0);
+  if (!Number.isFinite(target) || target < 0) target = 0;
+  if (target > 0 && target < p) {
+    throw new Error(
+      `Open leg clearance must be 0 mm (flat on floor) or at least ${p} mm (${p}${p} profile).`
+    );
+  }
+
+  const healedCount = healUnevenTrimmedFloorLegs(topology);
+  if (healedCount > 0) {
+    syncEdgesAndPanels(topology);
+  }
+
+  const info = getFloorLegInfo(topology);
+
+  // Case 1: Set to 0 mm (drop open legs down onto a closed floor frame)
+  if (target === 0) {
+    if (!info.hasOpenLegs) {
+      return { legClearanceMm: 0, healedCount };
+    }
+    const lowestY = info.lowestRailY;
+    const bottomCells = topology.cells.filter((c) => c.bounds.y0 <= hp + EPS);
+    const upperCells = topology.cells.filter((c) => c.bounds.y0 > hp + EPS);
+    const allCleanLegZone =
+      upperCells.length > 0 && bottomCells.every((c) => Math.abs(c.bounds.y1 - lowestY) < EPS);
+
+    if (allCleanLegZone) {
+      topology.cells = upperCells;
+      topology.deletedRails = (topology.deletedRails || []).filter(
+        (dr) => !(dr.axis !== 'y' && Math.abs((dr.axis === 'x' ? dr.u : dr.v) - hp) < EPS)
+      );
+      syncEdgesAndPanels(topology);
+      return { legClearanceMm: 0, healedCount };
+    }
+
+    topology.deletedRails = (topology.deletedRails || []).filter(
+      (dr) => !(dr.axis !== 'y' && Math.abs((dr.axis === 'x' ? dr.u : dr.v) - hp) < EPS)
+    );
+    syncEdgesAndPanels(topology);
+    return { legClearanceMm: 0, healedCount };
+  }
+
+  // Case 2: Already has open legs -> shift everything above floor by (hp + target - lowestRailY)
+  if (info.hasOpenLegs) {
+    const desiredLowestY = round2(hp + target);
+    const dy = round2(desiredLowestY - info.lowestRailY);
+    if (Math.abs(dy) > EPS) {
+      shiftYAboveFloor(topology, hp, dy);
+      syncEdgesAndPanels(topology);
+    }
+    return { legClearanceMm: target, healedCount };
+  }
+
+  // Case 3: Currently sits flat on floor rails -> elevate entire cabinet onto open legs of height `target`
+  const dy = round2(target);
+  const floorFootprints = topology.cells
+    .filter((c) => c.bounds.y0 <= hp + EPS)
+    .map((c) => ({ x0: c.bounds.x0, x1: c.bounds.x1, z0: c.bounds.z0, z1: c.bounds.z1 }));
+
+  for (const c of topology.cells) {
+    c.bounds.y0 = round2(c.bounds.y0 + dy);
+    c.bounds.y1 = round2(c.bounds.y1 + dy);
+  }
+  for (const pl of topology.panels || []) {
+    pl.bounds.y0 = round2(pl.bounds.y0 + dy);
+    pl.bounds.y1 = round2(pl.bounds.y1 + dy);
+    pl.coord = pl.bounds[`${pl.axis}0`];
+  }
+  shiftRailList(topology.customRails, 0, dy, 0);
+  shiftRailList(topology.deletedRails, 0, dy, 0);
+  shiftJointConnections(topology, 0, dy, 0);
+  for (const cn of topology.customNodes || []) {
+    cn.y = round2(cn.y + dy);
+  }
+
+  const newY1 = round2(hp + dy);
+  floorFootprints.forEach((fp, idx) => {
+    topology._nextId.merge = (topology._nextId.merge || 0) + 1;
+    topology.cells.push({
+      id: `leg_${topology._nextId.merge}_${idx}`,
+      bounds: { x0: fp.x0, x1: fp.x1, y0: hp, y1: newY1, z0: fp.z0, z1: fp.z1 },
+    });
+  });
+
+  syncEdgesAndPanels(topology);
+
+  const nodeMap = new Map(topology.nodes.map((n) => [n.id, n]));
+  const floorRailSpecs = [];
+  for (const edge of topology.edges) {
+    if (edge.axis === 'y') continue;
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+    if (Math.abs(a.y - hp) < EPS && Math.abs(b.y - hp) < EPS) {
+      const [uAx, vAx] = ['x', 'y', 'z'].filter((k) => k !== edge.axis);
+      floorRailSpecs.push({
+        axis: edge.axis,
+        u: round2(a[uAx]),
+        v: round2(a[vAx]),
+        lo: round2(Math.min(a[edge.axis], b[edge.axis])),
+        hi: round2(Math.max(a[edge.axis], b[edge.axis])),
+      });
+    }
+  }
+  for (const spec of floorRailSpecs) {
+    deleteRail(topology, spec);
+  }
+
+  return { legClearanceMm: target, healedCount };
 }

@@ -1,5 +1,17 @@
 // src/ui/controls.js
-import { PANEL_MATERIALS } from '../core/panels.js';
+import { attachFloatingResizer } from './floatingResize.js';
+import {
+  PANEL_MATERIALS,
+  ACRYLIC_COLOR_PRESETS,
+  normalizeHexColor,
+  getAcrylicColorLabel,
+} from '../core/panels.js';
+import { FURNITURE_TEMPLATES } from '../core/templates.js';
+import {
+  JOINT_KITS,
+  detectActiveKitId,
+  countEnabledJointTypes,
+} from '../core/jointRegistry.js';
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
@@ -21,6 +33,7 @@ const MATERIAL_FAMILIES = (() => {
         name: baseName,
         defaultPresetId: m.id,
         defaultThickness: m.thickness,
+        defaultColorHex: normalizeHexColor(m.colorHex) || m.colorHex,
         presetsByThickness: new Map(),
       });
     }
@@ -109,6 +122,64 @@ function buildThicknessOptionsHtml(selectedThickness, includeKeep = false) {
   );
 }
 
+function buildAcrylicColorPaletteHtml({
+  panelId = null,
+  isBatch = false,
+  currentHex = '#BAE6FD',
+  allowKeep = false,
+  isKeep = false,
+}) {
+  const norm = normalizeHexColor(currentHex) || '#BAE6FD';
+  const colorLabel = isKeep ? 'Keep color' : getAcrylicColorLabel(norm);
+  const hexAttr = isBatch ? 'data-batch-hex' : `data-panel-hex="${panelId}"`;
+  const pickAttr = isBatch ? 'data-batch-picker' : `data-panel-picker="${panelId}"`;
+  return `
+    <div class="acrylic-color-box ${isBatch ? 'is-batch' : ''}">
+      <div class="acrylic-color-head">
+        <span class="acrylic-color-lbl">Acrylic Colour</span>
+        <div class="acrylic-color-inputs">
+          <label class="acrylic-picker-wrap" title="Pick custom colour">
+            <input type="color" class="acrylic-color-native" ${pickAttr} value="${norm}" />
+            <span class="acrylic-picker-swatch" style="background:${norm}"></span>
+          </label>
+          <input
+            type="text"
+            class="acrylic-hex-input"
+            ${hexAttr}
+            value="${isKeep ? '' : norm}"
+            placeholder="${isKeep ? 'Keep / #HEX' : '#RRGGBB'}"
+            maxlength="7"
+            spellcheck="false"
+            aria-label="Acrylic hex colour code"
+          />
+          ${
+            allowKeep && !isKeep
+              ? `<button type="button" class="acrylic-keep-btn" data-batch-color-clear="1" title="Keep existing colour">×</button>`
+              : `<span class="acrylic-color-name" title="${colorLabel}">${colorLabel}</span>`
+          }
+        </div>
+      </div>
+      <div class="acrylic-swatches">
+        ${ACRYLIC_COLOR_PRESETS.map((c) => {
+          const active = !isKeep && c.hex.toUpperCase() === norm;
+          const isLight = ['#BAE6FD', '#E2E8F0', '#F8FAFC', '#F2C94C'].includes(c.hex.toUpperCase());
+          const btnAttr = isBatch
+            ? `data-batch-color="${c.hex}"`
+            : `data-panel-swatch-id="${panelId}" data-panel-swatch-hex="${c.hex}"`;
+          return `<button
+            type="button"
+            class="acrylic-swatch ${active ? 'active' : ''} ${isLight ? 'is-light' : ''}"
+            ${btnAttr}
+            style="background:${c.hex}"
+            title="${c.name} (${c.hex})"
+            aria-label="${c.name} ${c.hex}"
+          ></button>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
 const PIN_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.5 2.5H10.5L10 6.5L12 8.5V10H8.75V14H7.25V10H4V8.5L6 6.5L5.5 2.5Z" fill="currentColor"/></svg>`;
 
 function avoidBottomLeftOverlap(el) {
@@ -171,29 +242,59 @@ export function mountFloatingHud(container, callbacks) {
       </div>
 
       <div class="float-body">
-        <div class="float-dims">
-          <label>W (mm)
-            <input type="number" id="hud-w" min="20" step="10" />
-          </label>
-          <label>D (mm)
-            <input type="number" id="hud-d" min="20" step="10" />
-          </label>
-          <label>H (mm)
-            <input type="number" id="hud-h" min="20" step="10" />
-          </label>
+        <div class="fhud-zone fhud-zone-dims">
+          <div class="float-dims">
+            <label>W (mm)
+              <input type="number" id="hud-w" min="20" step="10" />
+            </label>
+            <label>D (mm)
+              <input type="number" id="hud-d" min="20" step="10" />
+            </label>
+            <label>H (mm)
+              <input type="number" id="hud-h" min="20" step="10" />
+            </label>
+          </div>
+          <div id="hud-merge-row" class="merge-list" style="margin-top:8px;" hidden></div>
         </div>
 
-        <div id="hud-merge-row" class="merge-list" style="margin-top:8px;" hidden></div>
+        <div class="fhud-zone fhud-zone-split">
+          <div class="float-split-head">
+            <span>Split Cell</span>
+            <span id="hud-split-pct" class="mono">50%</span>
+          </div>
+          <div class="seg-group float-split-axes" id="hud-split-axes">
+            <button type="button" data-hud-axis="x">X · Wall</button>
+            <button type="button" data-hud-axis="y">Y · Shelf</button>
+            <button type="button" data-hud-axis="z">Z · Depth</button>
+          </div>
+          <input type="range" id="hud-split-ratio" min="5" max="95" step="0.5" value="50" />
+          <div id="hud-split-bays" class="float-split-bays mono"></div>
+          <div class="float-split-commit">
+            <select id="hud-split-mount" title="Panel mount for new divider">
+              <option value="flush">Flush</option>
+              <option value="slot">Slot</option>
+              <option value="overlay">Overlay</option>
+              <option value="none">Open</option>
+            </select>
+            <button type="button" id="hud-btn-split" class="btn-primary">Split Cell</button>
+          </div>
+        </div>
 
-        <div class="float-actions">
-          <button id="hud-btn-split-toggle" class="btn-secondary">Guide: Off</button>
-          <button id="hud-btn-remove" class="btn-danger">Remove</button>
+        <div class="fhud-zone fhud-zone-actions">
+          <div class="float-actions" style="margin-top:0;">
+            <button id="hud-btn-split-toggle" class="btn-secondary">Guide: Off</button>
+            <button id="hud-btn-remove" class="btn-danger">Remove</button>
+          </div>
         </div>
       </div>
     </div>
 
     <div id="hud-error" class="error-banner" style="margin:0 10px 10px;" hidden></div>
   `;
+
+  if (container.parentElement) {
+    attachFloatingResizer(container, container.parentElement, { minW: 244, minH: 180 });
+  }
 
   const el = {
     cellView: container.querySelector('#hud-cell-view'),
@@ -203,6 +304,12 @@ export function mountFloatingHud(container, callbacks) {
     inputD: container.querySelector('#hud-d'),
     inputH: container.querySelector('#hud-h'),
     mergeRow: container.querySelector('#hud-merge-row'),
+    splitAxisBtns: [...container.querySelectorAll('[data-hud-axis]')],
+    splitRatio: container.querySelector('#hud-split-ratio'),
+    splitPct: container.querySelector('#hud-split-pct'),
+    splitBays: container.querySelector('#hud-split-bays'),
+    splitMount: container.querySelector('#hud-split-mount'),
+    btnSplit: container.querySelector('#hud-btn-split'),
     btnSplitToggle: container.querySelector('#hud-btn-split-toggle'),
     btnRemove: container.querySelector('#hud-btn-remove'),
     error: container.querySelector('#hud-error'),
@@ -288,6 +395,33 @@ export function mountFloatingHud(container, callbacks) {
     if (currentCellId) callbacks.onRemoveCell(currentCellId);
   });
 
+  el.splitAxisBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (currentCellId) {
+        callbacks.onPreviewChange?.({ axis: btn.dataset.hudAxis, showGuide: true }, currentCellId);
+      }
+    });
+  });
+
+  el.splitRatio?.addEventListener('input', () => {
+    if (currentCellId) {
+      callbacks.onPreviewChange?.(
+        { ratio: Number(el.splitRatio.value) / 100, applySnap: true, showGuide: true },
+        currentCellId
+      );
+    }
+  });
+
+  el.splitMount?.addEventListener('change', () => {
+    if (currentCellId) {
+      callbacks.onPreviewChange?.({ mount: el.splitMount.value }, currentCellId);
+    }
+  });
+
+  el.btnSplit?.addEventListener('click', () => {
+    if (currentCellId) callbacks.onSplit?.(currentCellId);
+  });
+
   function update(args) {
     lastArgs = args;
     const {
@@ -295,6 +429,7 @@ export function mountFloatingHud(container, callbacks) {
       selectedCellId,
       mergeNeighbors = [],
       getMergeNeighbors,
+      preview,
       snapMm,
       showSplitGuide,
       error,
@@ -347,6 +482,31 @@ export function mountFloatingHud(container, callbacks) {
       el.btnSplitToggle.textContent = showSplitGuide ? 'Guide: On' : 'Guide: Off';
       el.btnSplitToggle.classList.toggle('btn-active-guide', showSplitGuide);
 
+      if (preview) {
+        const pct = round1(preview.ratio * 100);
+        if (el.splitPct) el.splitPct.textContent = `${pct}%`;
+        if (el.splitRatio) el.splitRatio.value = String(pct);
+        if (el.splitMount) el.splitMount.value = preview.mount || 'flush';
+        el.splitAxisBtns.forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.hudAxis === preview.axis);
+        });
+
+        const minK = `${preview.axis}0`;
+        const maxK = `${preview.axis}1`;
+        const span = b[maxK] - b[minK];
+        const coord = b[minK] + span * preview.ratio;
+        const clearA = round1(coord - b[minK] - p);
+        const clearB = round1(b[maxK] - coord - p);
+        const valid = clearA >= p && clearB >= p;
+        if (el.splitBays) {
+          el.splitBays.textContent = valid
+            ? `${clearA} mm  |  ${clearB} mm`
+            : `Too narrow (< ${p} mm)`;
+          el.splitBays.style.color = valid ? 'var(--blue-ink)' : 'var(--red-ink)';
+        }
+        if (el.btnSplit) el.btnSplit.disabled = !valid;
+      }
+
       const neighbors = getMergeNeighbors ? getMergeNeighbors(cell.id) : mergeNeighbors;
       if (neighbors.length > 0) {
         el.mergeRow.hidden = false;
@@ -385,7 +545,8 @@ export function mountSidebar(container, callbacks) {
   let isCollapsed = false;
   const checkedPanelIds = new Set();
   let lastRenderedPanels = [];
-  let batchState = { mount: '', familyKey: '', thickness: '' };
+  let batchState = { mount: '', familyKey: '', thickness: '', colorHex: '' };
+  let templateAsNewFrame = false;
 
   container.innerHTML = `
     <div class="sidebar-rail" title="Expand inspector panel">
@@ -456,7 +617,65 @@ export function mountSidebar(container, callbacks) {
 
             <div class="sw-sub sub-alt">
               <button id="btn-apply-dims" class="btn-ink">Apply Size</button>
+              <div class="leg-elev-box">
+                <div class="leg-elev-top">
+                  <span class="leg-elev-lbl">Floor Leg Clearance</span>
+                  <span id="leg-elev-badge" class="leg-elev-badge">0 mm · Flat</span>
+                </div>
+                <div class="leg-elev-controls">
+                  <input type="number" id="leg-clearance-input" min="0" max="2000" step="10" value="0" title="0 = closed floor frame; >= profile = equal open legs (elevates/cuts legs without stretching shelves)" />
+                  <button type="button" class="leg-step-btn" data-leg-step="-10" title="Shorten / cut all legs by 10 mm">−10</button>
+                  <button type="button" class="leg-step-btn" data-leg-step="10" title="Elevate all legs by 10 mm">+10</button>
+                  <button type="button" id="btn-apply-legs" class="leg-apply-btn">Set Legs</button>
+                </div>
+              </div>
               <div id="warning-banner" class="warning-banner" style="margin-top:8px;" hidden></div>
+            </div>
+
+            <div class="sw-sub tmpl-sub">
+              <div class="tmpl-kit-box">
+                <div class="tmpl-kit-head">
+                  <span class="tmpl-kit-lbl">Project Joints</span>
+                  <button type="button" id="btn-customize-joints" class="tmpl-kit-custom" title="Open Project Joints & Slot Gaskets">
+                    <span id="tmpl-kit-count">9/11</span> · Customize &#9881;
+                  </button>
+                </div>
+                <div id="tmpl-kit-bar" class="tmpl-kit-bar" role="group" aria-label="Pre-project joint kit">
+                  ${JOINT_KITS.map(
+                    (k) => `
+                    <button type="button" class="tmpl-kit-btn" data-kit-id="${k.id}" title="${k.shortDesc}">
+                      ${k.name}
+                    </button>`
+                  ).join('')}
+                </div>
+              </div>
+
+              <div class="tmpl-head">
+                <span class="tmpl-head-title">Starter Templates</span>
+                <div class="tmpl-mode-seg" role="group" aria-label="Template load mode">
+                  <button type="button" class="active" data-tmpl-mode="replace" title="Replace active frame">Replace</button>
+                  <button type="button" data-tmpl-mode="new" title="Add alongside existing frames">+ New Frame</button>
+                </div>
+              </div>
+              <div id="template-grid" class="tmpl-grid">
+                ${FURNITURE_TEMPLATES.map(
+                  (t) => `
+                  <button
+                    type="button"
+                    class="tmpl-card accent-${t.accent}"
+                    data-template-id="${t.id}"
+                    title="${t.name} (${t.dims} mm · ${t.profile}${t.profile}) — ${t.summary}"
+                  >
+                    <div class="tmpl-card-top">
+                      <span class="tmpl-card-cat">${t.category}</span>
+                      <span class="tmpl-card-prof">${t.profile}${t.profile}</span>
+                    </div>
+                    <div class="tmpl-card-name">${t.name}</div>
+                    <div class="tmpl-card-dims">${t.dims.replaceAll(' ', '')} mm</div>
+                    <div class="tmpl-card-desc">${t.summary}</div>
+                  </button>`
+                ).join('')}
+              </div>
             </div>
           </div>
         </section>
@@ -483,6 +702,11 @@ export function mountSidebar(container, callbacks) {
               <div class="field">
                 <label for="cell-select">Selected cell</label>
                 <select id="cell-select"></select>
+              </div>
+
+              <div id="sb-cell-actions" class="sb-cell-actions">
+                <div id="sb-merge-row" class="sb-merge-row" hidden></div>
+                <button type="button" id="sb-remove-cell" class="btn-ghost-danger sb-remove-cell-btn" title="Remove selected cell">Remove Cell</button>
               </div>
 
               <div class="field">
@@ -525,6 +749,15 @@ export function mountSidebar(container, callbacks) {
                 </label>
               </div>
 
+              <div id="split-flush-wrap" class="field" style="margin-top:6px;">
+                <label for="split-flush-method">Flush hardware</label>
+                <select id="split-flush-method">
+                  <option value="insertion_holed">Insertion w/ Hole (Auto-convert corners)</option>
+                  <option value="arm_screwed">Support Arms (Screw Hole · 4 sides)</option>
+                  <option value="arm_screwless">Support Arms (Screwless · Shelves)</option>
+                </select>
+              </div>
+
               <button id="btn-split" class="btn-primary">Split Cell</button>
 
               <div class="sw-action-row">
@@ -555,7 +788,11 @@ export function mountSidebar(container, callbacks) {
                     <input type="checkbox" id="panel-check-all" />
                     <span id="panel-check-all-label">Select All</span>
                   </label>
-                  <button type="button" id="panel-check-clear" class="panel-clear-link" hidden>Clear</button>
+                  <div class="panel-batch-top-right">
+                    <button type="button" id="panel-check-clear" class="panel-clear-link" hidden>Clear</button>
+                    <button type="button" id="btn-panels-collapse-all" class="panel-fold-btn" title="Collapse all sheet cards">Collapse All</button>
+                    <button type="button" id="btn-panels-expand-all" class="panel-fold-btn" title="Expand all sheet cards">Expand All</button>
+                  </div>
                 </div>
                 <div id="panel-batch-controls" class="panel-batch-controls" hidden>
                   <div class="panel-batch-grid">
@@ -572,6 +809,7 @@ export function mountSidebar(container, callbacks) {
                   <select id="batch-material" title="Batch material">
                     ${buildFamilyOptionsHtml('', true)}
                   </select>
+                  <div id="batch-acrylic-color" hidden></div>
                   <div class="panel-batch-actions">
                     <button type="button" id="btn-batch-apply" class="btn-ink">Apply to Selected</button>
                     <button type="button" id="btn-batch-delete" class="btn-danger">Delete</button>
@@ -665,15 +903,28 @@ export function mountSidebar(container, callbacks) {
     dimH: container.querySelector('#dim-h'),
     dimProfile: container.querySelector('#dim-profile'),
     btnApplyDims: container.querySelector('#btn-apply-dims'),
+    legClearanceInput: container.querySelector('#leg-clearance-input'),
+    legElevBadge: container.querySelector('#leg-elev-badge'),
+    btnApplyLegs: container.querySelector('#btn-apply-legs'),
+    legStepBtns: [...container.querySelectorAll('[data-leg-step]')],
     warningBanner: container.querySelector('#warning-banner'),
+    templateGrid: container.querySelector('#template-grid'),
+    templateModeBtns: [...container.querySelectorAll('[data-tmpl-mode]')],
+    tmplKitBar: container.querySelector('#tmpl-kit-bar'),
+    tmplKitCount: container.querySelector('#tmpl-kit-count'),
+    customizeJointsBtn: container.querySelector('#btn-customize-joints'),
     chkPreview: container.querySelector('#toggle-preview'),
     cellSelect: container.querySelector('#cell-select'),
+    sbMergeRow: container.querySelector('#sb-merge-row'),
+    sbRemoveCell: container.querySelector('#sb-remove-cell'),
     axisButtons: [...container.querySelectorAll('#axis-group button')],
     ratioSlider: container.querySelector('#split-ratio'),
     ratioReadout: container.querySelector('#ratio-readout'),
     bayPreview: container.querySelector('#bay-preview'),
     snapSelect: container.querySelector('#snap-select'),
     mountSelect: container.querySelector('#split-mount'),
+    splitFlushWrap: container.querySelector('#split-flush-wrap'),
+    splitFlushMethod: container.querySelector('#split-flush-method'),
     btnSplit: container.querySelector('#btn-split'),
     btnResetModel: container.querySelector('#btn-reset-model'),
     chkExtrusions: container.querySelector('#toggle-extrusions'),
@@ -692,10 +943,13 @@ export function mountSidebar(container, callbacks) {
     panelCheckAll: container.querySelector('#panel-check-all'),
     panelCheckAllLabel: container.querySelector('#panel-check-all-label'),
     panelCheckClear: container.querySelector('#panel-check-clear'),
+    btnPanelsCollapseAll: container.querySelector('#btn-panels-collapse-all'),
+    btnPanelsExpandAll: container.querySelector('#btn-panels-expand-all'),
     panelBatchControls: container.querySelector('#panel-batch-controls'),
     batchMount: container.querySelector('#batch-mount'),
     batchMaterial: container.querySelector('#batch-material'),
     batchThickness: container.querySelector('#batch-thickness'),
+    batchAcrylicColor: container.querySelector('#batch-acrylic-color'),
     btnBatchApply: container.querySelector('#btn-batch-apply'),
     btnBatchDelete: container.querySelector('#btn-batch-delete'),
     panelList: container.querySelector('#panel-list'),
@@ -767,8 +1021,75 @@ export function mountSidebar(container, callbacks) {
     });
   });
 
+  const commitLegClearance = (val) => {
+    if (Number.isFinite(val) && val >= 0) {
+      callbacks.onSetLegClearance?.(val);
+    }
+  };
+  el.btnApplyLegs?.addEventListener('click', () => {
+    commitLegClearance(Number(el.legClearanceInput?.value));
+  });
+  el.legClearanceInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitLegClearance(Number(el.legClearanceInput.value));
+    }
+  });
+  el.legStepBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const delta = Number(btn.dataset.legStep) || 0;
+      const cur = Number(el.legClearanceInput?.value) || 0;
+      const prof = Number(el.dimProfile?.value) || 20;
+      let next = cur + delta;
+      if (cur === 0 && delta > 0) next = Math.max(prof, delta);
+      else if (next < prof) next = 0;
+      commitLegClearance(next);
+    });
+  });
+
+  el.templateModeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      templateAsNewFrame = btn.dataset.tmplMode === 'new';
+      el.templateModeBtns.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  el.templateGrid?.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-template-id]');
+    if (!card) return;
+    callbacks.onApplyTemplate?.(card.dataset.templateId, { asNewFrame: templateAsNewFrame });
+  });
+
+  el.tmplKitBar?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-kit-id]');
+    if (!btn) return;
+    callbacks.onApplyJointKit?.(btn.dataset.kitId);
+  });
+
+  el.customizeJointsBtn?.addEventListener('click', () => {
+    callbacks.onOpenJointDatabase?.();
+  });
+
   el.cellSelect.addEventListener('change', () => {
     callbacks.onSelectCell(el.cellSelect.value);
+  });
+
+  el.sbMergeRow?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-sb-merge-target]');
+    if (btn && el.cellSelect.value) {
+      callbacks.onHoverMergeCell?.(null);
+      callbacks.onMerge(btn.dataset.sbMergeTarget, el.cellSelect.value);
+    }
+  });
+  el.sbMergeRow?.addEventListener('mouseover', (e) => {
+    const btn = e.target.closest('button[data-sb-merge-target]');
+    callbacks.onHoverMergeCell?.(btn ? btn.dataset.sbMergeTarget : null);
+  });
+  el.sbMergeRow?.addEventListener('mouseleave', () => {
+    callbacks.onHoverMergeCell?.(null);
+  });
+  el.sbRemoveCell?.addEventListener('click', () => {
+    if (el.cellSelect.value) callbacks.onRemoveCell(el.cellSelect.value);
   });
 
   el.axisButtons.forEach((btn) => {
@@ -787,6 +1108,10 @@ export function mountSidebar(container, callbacks) {
 
   el.mountSelect.addEventListener('change', () => {
     callbacks.onPreviewChange({ mount: el.mountSelect.value });
+  });
+
+  el.splitFlushMethod?.addEventListener('change', () => {
+    callbacks.onPreviewChange({ flushMethod: el.splitFlushMethod.value });
   });
 
   el.btnSplit.addEventListener('click', () => callbacks.onSplit());
@@ -814,11 +1139,50 @@ export function mountSidebar(container, callbacks) {
     callbacks.onOpenBom?.();
   });
 
+  const collapsedPanelIds = new Set();
+
+  function syncFoldButtonsUi() {
+    const total = lastRenderedPanels.length;
+    if (el.btnPanelsCollapseAll) {
+      el.btnPanelsCollapseAll.disabled = total === 0 || collapsedPanelIds.size >= total;
+    }
+    if (el.btnPanelsExpandAll) {
+      el.btnPanelsExpandAll.disabled = total === 0 || collapsedPanelIds.size === 0;
+    }
+  }
+
+  function applyCardFoldToDom() {
+    el.panelList.querySelectorAll('.panel-card[data-select-panel]').forEach((card) => {
+      const pid = card.dataset.selectPanel;
+      const isFolded = collapsedPanelIds.has(pid);
+      card.classList.toggle('is-collapsed', isFolded);
+      const btn = card.querySelector('[data-toggle-panel-card]');
+      if (btn) {
+        btn.textContent = isFolded ? '+' : '−';
+        btn.title = isFolded ? 'Expand sheet details' : 'Collapse sheet details';
+      }
+    });
+    syncFoldButtonsUi();
+  }
+
+  el.btnPanelsCollapseAll?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    for (const p of lastRenderedPanels) collapsedPanelIds.add(p.id);
+    applyCardFoldToDom();
+  });
+
+  el.btnPanelsExpandAll?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    collapsedPanelIds.clear();
+    applyCardFoldToDom();
+  });
+
   function syncBatchToolbarUi() {
     const total = lastRenderedPanels.length;
     const count = checkedPanelIds.size;
 
     el.panelBatchWrap.hidden = total === 0;
+    syncFoldButtonsUi();
     if (total === 0) return;
 
     el.panelCheckAll.checked = count > 0 && count === total;
@@ -829,7 +1193,36 @@ export function mountSidebar(container, callbacks) {
     el.panelBatchControls.hidden = count === 0;
 
     if (count > 0) {
-      const hasChange = Boolean(batchState.mount || batchState.familyKey || batchState.thickness);
+      const fam = batchState.familyKey ? FAMILY_BY_KEY.get(batchState.familyKey) : null;
+      const selectedHasAcrylic = lastRenderedPanels.some(
+        (p) => checkedPanelIds.has(p.id) && p.category === 'acrylic'
+      );
+      const showAcrylicColor = Boolean(
+        (fam && fam.category === 'acrylic') || (!fam && selectedHasAcrylic)
+      );
+      if (el.batchAcrylicColor) {
+        el.batchAcrylicColor.hidden = !showAcrylicColor;
+        if (showAcrylicColor) {
+          const isKeep = !batchState.colorHex;
+          const displayHex =
+            batchState.colorHex || fam?.defaultColorHex || '#BAE6FD';
+          el.batchAcrylicColor.innerHTML = buildAcrylicColorPaletteHtml({
+            isBatch: true,
+            currentHex: displayHex,
+            allowKeep: true,
+            isKeep,
+          });
+        } else {
+          el.batchAcrylicColor.innerHTML = '';
+        }
+      }
+
+      const hasChange = Boolean(
+        batchState.mount ||
+          batchState.familyKey ||
+          batchState.thickness ||
+          (showAcrylicColor && batchState.colorHex)
+      );
       el.btnBatchApply.disabled = !hasChange;
       el.btnBatchApply.textContent = `Apply to ${count}`;
       el.btnBatchDelete.textContent = `Delete (${count})`;
@@ -859,24 +1252,94 @@ export function mountSidebar(container, callbacks) {
   });
 
   const syncBatchSelects = () => {
+    const prevFamKey = batchState.familyKey;
     batchState.mount = el.batchMount.value;
     batchState.familyKey = el.batchMaterial.value;
     batchState.thickness = el.batchThickness.value;
+    if (batchState.familyKey !== prevFamKey) {
+      const fam = batchState.familyKey ? FAMILY_BY_KEY.get(batchState.familyKey) : null;
+      if (!fam || fam.category !== 'acrylic') {
+        batchState.colorHex = '';
+      } else {
+        batchState.colorHex = fam.defaultColorHex || '#BAE6FD';
+      }
+    }
     syncBatchToolbarUi();
   };
   el.batchMount.addEventListener('change', syncBatchSelects);
   el.batchMaterial.addEventListener('change', syncBatchSelects);
   el.batchThickness.addEventListener('change', syncBatchSelects);
 
+  el.batchAcrylicColor?.addEventListener('click', (e) => {
+    const sw = e.target.closest('[data-batch-color]');
+    if (sw) {
+      e.stopPropagation();
+      batchState.colorHex = normalizeHexColor(sw.dataset.batchColor) || '';
+      syncBatchToolbarUi();
+      return;
+    }
+    if (e.target.closest('[data-batch-color-clear]')) {
+      e.stopPropagation();
+      batchState.colorHex = '';
+      syncBatchToolbarUi();
+    }
+  });
+
+  el.batchAcrylicColor?.addEventListener('input', (e) => {
+    const picker = e.target.closest('[data-batch-picker]');
+    if (picker) {
+      const norm = normalizeHexColor(picker.value);
+      if (norm) {
+        batchState.colorHex = norm;
+        const hexEl = el.batchAcrylicColor.querySelector('[data-batch-hex]');
+        if (hexEl && document.activeElement !== hexEl) hexEl.value = norm;
+        const swEl = el.batchAcrylicColor.querySelector('.acrylic-picker-swatch');
+        if (swEl) swEl.style.background = norm;
+      }
+    }
+  });
+
+  el.batchAcrylicColor?.addEventListener('change', (e) => {
+    const picker = e.target.closest('[data-batch-picker]');
+    if (picker) {
+      const norm = normalizeHexColor(picker.value);
+      if (norm) {
+        batchState.colorHex = norm;
+        syncBatchToolbarUi();
+      }
+      return;
+    }
+    const hexInput = e.target.closest('[data-batch-hex]');
+    if (hexInput) {
+      const val = hexInput.value.trim();
+      if (!val) {
+        batchState.colorHex = '';
+      } else {
+        const norm = normalizeHexColor(val);
+        if (norm) batchState.colorHex = norm;
+      }
+      syncBatchToolbarUi();
+    }
+  });
+
+  el.batchAcrylicColor?.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && e.target.matches('[data-batch-hex]')) {
+      e.target.blur();
+    }
+  });
+
   el.btnBatchApply.addEventListener('click', () => {
     const ids = [...checkedPanelIds];
     if (ids.length === 0) return;
     const fam = batchState.familyKey ? FAMILY_BY_KEY.get(batchState.familyKey) : null;
     const thickNum = batchState.thickness ? Number(batchState.thickness) : null;
+    const normColor = normalizeHexColor(batchState.colorHex);
     callbacks.onBatchUpdatePanels?.(ids, {
       mount: batchState.mount || null,
       family: fam || null,
       thickness: Number.isFinite(thickNum) && thickNum > 0 ? thickNum : null,
+      colorHex: normColor || undefined,
     });
   });
 
@@ -904,6 +1367,12 @@ export function mountSidebar(container, callbacks) {
       return;
     }
 
+    const flushSel = e.target.closest('select[data-panel-flush]');
+    if (flushSel) {
+      callbacks.onPanelFlushMethodChange?.(flushSel.dataset.panelFlush, flushSel.value);
+      return;
+    }
+
     const matSel = e.target.closest('select[data-panel-mat]');
     if (matSel) {
       const pid = matSel.dataset.panelMat;
@@ -922,17 +1391,83 @@ export function mountSidebar(container, callbacks) {
         const patch = resolveMaterialPatchForThickness(cur?.materialId, val);
         callbacks.onPanelMaterialChange?.(pid, patch);
       }
+      return;
+    }
+
+    const picker = e.target.closest('input[data-panel-picker]');
+    if (picker) {
+      const pid = picker.dataset.panelPicker;
+      const norm = normalizeHexColor(picker.value);
+      if (norm) callbacks.onPanelMaterialChange?.(pid, { colorHex: norm });
+      return;
+    }
+
+    const hexInput = e.target.closest('input[data-panel-hex]');
+    if (hexInput) {
+      const pid = hexInput.dataset.panelHex;
+      const norm = normalizeHexColor(hexInput.value);
+      if (norm) {
+        callbacks.onPanelMaterialChange?.(pid, { colorHex: norm });
+      } else {
+        const cur = lastRenderedPanels.find((p) => p.id === pid);
+        hexInput.value = normalizeHexColor(cur?.colorHex) || '#BAE6FD';
+      }
+    }
+  });
+
+  el.panelList.addEventListener('input', (e) => {
+    const picker = e.target.closest('input[data-panel-picker]');
+    if (!picker) return;
+    const norm = normalizeHexColor(picker.value);
+    if (!norm) return;
+    const box = picker.closest('.acrylic-color-box');
+    const sw = box?.querySelector('.acrylic-picker-swatch');
+    if (sw) sw.style.background = norm;
+    const hexEl = box?.querySelector('input[data-panel-hex]');
+    if (hexEl && document.activeElement !== hexEl) hexEl.value = norm;
+  });
+
+  el.panelList.addEventListener('keydown', (e) => {
+    if (e.target.matches('input[data-panel-hex]')) {
+      e.stopPropagation();
+      if (e.key === 'Enter') e.target.blur();
     }
   });
 
   el.panelList.addEventListener('click', (e) => {
+    const foldBtn = e.target.closest('button[data-toggle-panel-card]');
+    if (foldBtn) {
+      e.stopPropagation();
+      const pid = foldBtn.dataset.togglePanelCard;
+      if (collapsedPanelIds.has(pid)) collapsedPanelIds.delete(pid);
+      else collapsedPanelIds.add(pid);
+      applyCardFoldToDom();
+      return;
+    }
     const delBtn = e.target.closest('button[data-delete-panel]');
     if (delBtn) {
       checkedPanelIds.delete(delBtn.dataset.deletePanel);
+      collapsedPanelIds.delete(delBtn.dataset.deletePanel);
       callbacks.onTogglePanel(delBtn.dataset.deletePanel, false);
       return;
     }
-    if (e.target.closest('select, input, label')) return;
+    const mergeOvBtn = e.target.closest('button[data-sb-merge-overlay]');
+    if (mergeOvBtn) {
+      e.stopPropagation();
+      const pid = mergeOvBtn.dataset.sbMergePanel;
+      const targetId = mergeOvBtn.dataset.sbMergeOverlay;
+      if (pid && targetId) callbacks.onMergeOverlay?.(pid, targetId);
+      return;
+    }
+    const swatchBtn = e.target.closest('button[data-panel-swatch-id]');
+    if (swatchBtn) {
+      e.stopPropagation();
+      const pid = swatchBtn.dataset.panelSwatchId;
+      const norm = normalizeHexColor(swatchBtn.dataset.panelSwatchHex);
+      if (pid && norm) callbacks.onPanelMaterialChange?.(pid, { colorHex: norm });
+      return;
+    }
+    if (e.target.closest('select, input, label, .acrylic-color-box')) return;
     const card = e.target.closest('[data-select-panel]');
     if (card) callbacks.onSelectPanel(card.dataset.selectPanel);
   });
@@ -947,6 +1482,8 @@ export function mountSidebar(container, callbacks) {
     el.ratioReadout.textContent = `${pct}%`;
     el.ratioSlider.value = String(pct);
     el.mountSelect.value = preview.mount;
+    if (el.splitFlushWrap) el.splitFlushWrap.hidden = preview.mount !== 'flush';
+    if (el.splitFlushMethod && preview.flushMethod) el.splitFlushMethod.value = preview.flushMethod;
     if (typeof showSplitGuide === 'boolean') el.chkPreview.checked = showSplitGuide;
 
     el.axisButtons.forEach((btn) => {
@@ -982,10 +1519,28 @@ export function mountSidebar(container, callbacks) {
     bom,
     selectedCellId,
     selectedPanelId,
+    activeTemplateId,
+    mergeNeighbors = [],
+    getMergeableOverlays,
+    legInfo,
     preview,
     showSplitGuide,
     snapMm,
   }) {
+    if (el.templateGrid) {
+      el.templateGrid.querySelectorAll('[data-template-id]').forEach((card) => {
+        card.classList.toggle('is-active', Boolean(activeTemplateId && card.dataset.templateId === activeTemplateId));
+      });
+    }
+
+    if (el.tmplKitBar) {
+      const activeKit = detectActiveKitId(topology?.enabledJointTypes);
+      const jc = countEnabledJointTypes(topology?.enabledJointTypes);
+      if (el.tmplKitCount) el.tmplKitCount.textContent = `${jc.enabled}/${jc.total}`;
+      el.tmplKitBar.querySelectorAll('[data-kit-id]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.kitId === activeKit);
+      });
+    }
     const { width, depth, height } = topology.bounds;
     const dimTxt = `${round1(width)} × ${round1(depth)} × ${round1(height)}`;
     el.subtitle.textContent = dimTxt;
@@ -1004,6 +1559,15 @@ export function mountSidebar(container, callbacks) {
     el.dimProfile.value = String(topology.profile);
     el.snapSelect.value = String(snapMm);
     el.chkPreview.checked = showSplitGuide;
+
+    if (legInfo && el.legClearanceInput && el.legElevBadge) {
+      if (document.activeElement !== el.legClearanceInput) {
+        el.legClearanceInput.value = round1(legInfo.legClearanceMm);
+      }
+      el.legElevBadge.textContent = legInfo.hasOpenLegs
+        ? `${round1(legInfo.legClearanceMm)} mm · ${legInfo.columnLegEdgeIds.length} Legs`
+        : '0 mm · Flat Base';
+    }
 
     if (topology.warnings && topology.warnings.length > 0) {
       el.warningBanner.textContent = topology.warnings.join(' ');
@@ -1024,6 +1588,24 @@ export function mountSidebar(container, callbacks) {
       })
       .join('');
 
+    if (el.sbMergeRow) {
+      if (selectedCellId && mergeNeighbors.length > 0) {
+        el.sbMergeRow.hidden = false;
+        el.sbMergeRow.innerHTML = mergeNeighbors
+          .map(
+            (n) =>
+              `<button type="button" class="btn-merge" data-sb-merge-target="${n.cellId}">Merge ${n.label} (${n.direction})</button>`
+          )
+          .join('');
+      } else {
+        el.sbMergeRow.hidden = true;
+        el.sbMergeRow.innerHTML = '';
+      }
+    }
+    if (el.sbRemoveCell) {
+      el.sbRemoveCell.disabled = !selectedCellId || topology.cells.length <= 1;
+    }
+
     updatePreviewReadout(topology, selectedCellId, preview, showSplitGuide);
 
     if (el.partsKpiBars) el.partsKpiBars.textContent = `${bom.totalBars}`;
@@ -1041,6 +1623,9 @@ export function mountSidebar(container, callbacks) {
     for (const id of [...checkedPanelIds]) {
       if (!activeIds.has(id)) checkedPanelIds.delete(id);
     }
+    for (const id of [...collapsedPanelIds]) {
+      if (!activeIds.has(id)) collapsedPanelIds.delete(id);
+    }
 
     el.bomPanelsTitle.textContent = `Panels (${bom.panels.length})`;
     if (bom.panels.length === 0) {
@@ -1056,12 +1641,20 @@ export function mountSidebar(container, callbacks) {
           const fam = getFamilyForMaterialId(p.materialId);
           const isUnassigned = fam.category === 'unassigned';
           const isChecked = checkedPanelIds.has(p.id);
+          const isFolded = collapsedPanelIds.has(p.id);
+          const flushMethod = p.flushMethod || 'insertion_holed';
+          const flushIssues = bom.jointSummary?.flushIssuesByPanelId?.get(p.id) || [];
+          const miniSwatch =
+            fam.category === 'acrylic'
+              ? `<span class="panel-mini-swatch" style="background:${p.colorHex || fam.defaultColorHex || '#BAE6FD'}"></span>`
+              : '';
           return `
-          <div class="panel-card mount-${p.mount} ${p.id === selectedPanelId ? 'is-selected' : ''} ${isChecked ? 'is-checked' : ''}" data-select-panel="${p.id}">
+          <div class="panel-card mount-${p.mount} ${p.id === selectedPanelId ? 'is-selected' : ''} ${isChecked ? 'is-checked' : ''} ${isFolded ? 'is-collapsed' : ''}" data-select-panel="${p.id}">
             <div class="panel-card-top">
               <div class="panel-card-left">
                 <input type="checkbox" class="panel-chk" data-check-panel="${p.id}" ${isChecked ? 'checked' : ''} aria-label="Select Panel ${p.label}" />
                 <strong>Panel ${p.label}</strong>
+                ${miniSwatch}
               </div>
               <div class="panel-actions">
                 <select data-panel-id="${p.id}" title="Mount style">
@@ -1069,19 +1662,66 @@ export function mountSidebar(container, callbacks) {
                   <option value="slot" ${p.mount === 'slot' ? 'selected' : ''}>Slot</option>
                   <option value="overlay" ${p.mount === 'overlay' ? 'selected' : ''}>Overlay</option>
                 </select>
+                <button type="button" class="btn-icon-fold" data-toggle-panel-card="${p.id}" title="${isFolded ? 'Expand sheet details' : 'Collapse sheet details'}">${isFolded ? '+' : '−'}</button>
                 <button type="button" class="btn-icon-del" data-delete-panel="${p.id}" title="Remove panel (keep frame)">×</button>
               </div>
             </div>
-            <div class="panel-mat-row">
-              <select class="panel-mat-sel ${isUnassigned ? 'is-unassigned' : ''}" data-panel-mat="${p.id}" title="Material">
-                ${buildFamilyOptionsHtml(fam.key, false)}
-              </select>
-              <select class="panel-thick-sel" data-panel-thick="${p.id}" title="Thickness (mm)">
-                ${buildThicknessOptionsHtml(p.thickness ?? fam.defaultThickness, false)}
-              </select>
-            </div>
-            <div class="mono panel-meta">
+            <div class="panel-card-summary mono">
+              <span>${fam.name} · ${p.thickness ?? fam.defaultThickness} mm</span>
               <span>${cutTxt}</span>
+            </div>
+            <div class="panel-card-body">
+              ${
+                p.mount === 'flush'
+                  ? `
+              <div class="panel-flush-row">
+                <span class="panel-flush-lbl">Flush</span>
+                <select class="panel-flush-sel" data-panel-flush="${p.id}" title="Flush installation method">
+                  <option value="insertion_holed" ${flushMethod === 'insertion_holed' ? 'selected' : ''}>Insertion w/ Hole</option>
+                  <option value="arm_screwed" ${flushMethod === 'arm_screwed' ? 'selected' : ''}>Arms (Screw Hole · ${(p.flushArms || []).length})</option>
+                  <option value="arm_screwless" ${flushMethod === 'arm_screwless' ? 'selected' : ''}>Arms (Screwless · ${(p.flushArms || []).length})</option>
+                </select>
+              </div>`
+                  : ''
+              }
+              ${
+                flushIssues.length > 0
+                  ? `<div class="panel-flush-warn">${flushIssues.map((i) => i.detail).join(' ')}</div>`
+                  : ''
+              }
+              <div class="panel-mat-row">
+                <select class="panel-mat-sel ${isUnassigned ? 'is-unassigned' : ''}" data-panel-mat="${p.id}" title="Material">
+                  ${buildFamilyOptionsHtml(fam.key, false)}
+                </select>
+                <select class="panel-thick-sel" data-panel-thick="${p.id}" title="Thickness (mm)">
+                  ${buildThicknessOptionsHtml(p.thickness ?? fam.defaultThickness, false)}
+                </select>
+              </div>
+              ${
+                fam.category === 'acrylic'
+                  ? buildAcrylicColorPaletteHtml({
+                      panelId: p.id,
+                      currentHex: p.colorHex || fam.defaultColorHex || '#BAE6FD',
+                    })
+                  : ''
+              }
+              <div class="mono panel-meta">
+                <span>${cutTxt}</span>
+              </div>
+              ${
+                p.mount === 'overlay' && getMergeableOverlays
+                  ? (() => {
+                      const ovNeighbors = getMergeableOverlays(p.id) || [];
+                      if (ovNeighbors.length === 0) return '';
+                      return `<div class="panel-ov-merge-row">${ovNeighbors
+                        .map(
+                          (m) =>
+                            `<button type="button" class="btn-merge panel-ov-merge-btn" data-sb-merge-panel="${p.id}" data-sb-merge-overlay="${m.panelId}">Merge Overlay with Panel ${m.label}</button>`
+                        )
+                        .join('')}</div>`;
+                    })()
+                  : ''
+              }
             </div>
           </div>`;
         })

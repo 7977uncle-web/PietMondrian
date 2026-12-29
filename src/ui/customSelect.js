@@ -2,14 +2,60 @@
 // Global custom Swiss dropdown menu for every <select> in the app.
 // Replaces native OS popups (which force full-width royal-blue hover bars)
 // with a clean inset, mild tone-matched menu + checkmark indicator.
+// Also shows a 3D animated joint assembly preview popover when hovering a
+// joint option for > 0.4s.
+import { getJointDef } from '../core/jointRegistry.js';
+import { createJointPreview3D } from '../render/jointPreview3d.js';
 
 const CHECK_SVG = `<svg class="sw-select-check" width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.5 7.3L5.6 10.4L11.5 3.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="square" stroke-linejoin="miter"/></svg>`;
+const JOINT_HOVER_DELAY_MS = 400;
+
+function resolveJointPreview(selectEl, value) {
+  if (!value) return null;
+  if (value === 'arm_screwed') {
+    return {
+      jointId: 'arm_screwed',
+      title: 'Flush Arms (Screw Hole)',
+      def: {
+        description:
+          'T-slot support arm with threaded hole — screws directly through the flush sheet into the rail.',
+      },
+    };
+  }
+  if (value === 'arm_screwless') {
+    return {
+      jointId: 'arm_screwless',
+      title: 'Flush Arms (Screwless)',
+      def: {
+        description:
+          'Clamp-style T-slot support arm cradling the flush sheet without drilling through the panel.',
+      },
+    };
+  }
+
+  const direct = getJointDef(value);
+  if (direct) return { jointId: direct.id, def: direct, title: direct.shortLabel || direct.name };
+
+  if (!selectEl) return null;
+  const isJointSelect = [...selectEl.options].some((o) => Boolean(getJointDef(o.value)));
+  if (!isJointSelect) return null;
+
+  if (value === 'default_insertion') {
+    const def = getJointDef('insertion');
+    return def ? { jointId: def.id, def, title: 'Default (Minimal Insertion)' } : null;
+  }
+  if (value === 'default') {
+    const def = getJointDef('inner_brace');
+    return def ? { jointId: def.id, def, title: 'Default (Minimal)' } : null;
+  }
+  return null;
+}
 
 function detectTone(selectEl) {
   if (!selectEl) return 'neutral';
   if (
     selectEl.closest(
-      '.tone-panel, .panel-insp, .floating-hud.sheet-mode, .bom-mat-cell, .bom-bulk-mat, .panel-card'
+      '.tone-panel, .panel-insp, .floating-hud.sheet-mode, .ctx-menu.panel-mode, .bom-mat-cell, .bom-bulk-mat, .panel-card'
     )
   ) {
     return 'panel';
@@ -47,6 +93,91 @@ export function installCustomSelects() {
   menu.hidden = true;
   document.body.appendChild(menu);
 
+  // Lazy-initialized floating 3D joint preview popover (shown after 0.4s hover)
+  const jointPop = document.createElement('div');
+  jointPop.className = 'sw-joint-hover-pop';
+  jointPop.hidden = true;
+  jointPop.innerHTML = `
+    <div class="sw-jhp-head">
+      <span class="sw-jhp-title"></span>
+      <span class="sw-jhp-badge">3D</span>
+    </div>
+    <div class="sw-jhp-stage"></div>
+    <div class="sw-jhp-desc"></div>
+  `;
+  document.body.appendChild(jointPop);
+
+  const jointPopTitle = jointPop.querySelector('.sw-jhp-title');
+  const jointPopStage = jointPop.querySelector('.sw-jhp-stage');
+  const jointPopDesc = jointPop.querySelector('.sw-jhp-desc');
+
+  let jointPreview3d = null;
+  let jointHoverTimer = null;
+  let jointHoverOptEl = null;
+
+  function cancelJointHoverTimer() {
+    if (jointHoverTimer) {
+      clearTimeout(jointHoverTimer);
+      jointHoverTimer = null;
+    }
+  }
+
+  function hideJointPreview() {
+    cancelJointHoverTimer();
+    jointHoverOptEl = null;
+    if (!jointPop.hidden) {
+      jointPop.hidden = true;
+      jointPreview3d?.stop();
+    }
+  }
+
+  function showJointPreview(optEl, info) {
+    if (!activeSelect || menu.hidden || !optEl || !document.contains(optEl) || !info) return;
+    jointPopTitle.textContent = info.title;
+    jointPopDesc.textContent = info.def?.description || '';
+
+    const menuRect = menu.getBoundingClientRect();
+    const optRect = optEl.getBoundingClientRect();
+    const pad = 8;
+    const popW = 240;
+    const popH = 228;
+
+    let left = menuRect.right + 8;
+    if (left + popW > window.innerWidth - pad) {
+      left = menuRect.left - popW - 8;
+    }
+    left = Math.max(pad, Math.min(window.innerWidth - popW - pad, left));
+
+    let top = optRect.top - 28;
+    top = Math.max(pad, Math.min(window.innerHeight - popH - pad, top));
+
+    jointPop.style.left = `${Math.round(left)}px`;
+    jointPop.style.top = `${Math.round(top)}px`;
+    jointPop.hidden = false;
+
+    if (!jointPreview3d) {
+      jointPreview3d = createJointPreview3D(jointPopStage);
+    }
+    jointPreview3d.setJoint(info.jointId, 20);
+    jointPreview3d.setPlaying(true);
+    jointPreview3d.start();
+  }
+
+  function scheduleJointHover(optEl) {
+    if (optEl === jointHoverOptEl) return;
+    hideJointPreview();
+    jointHoverOptEl = optEl;
+    if (!optEl || !activeSelect) return;
+    const info = resolveJointPreview(activeSelect, optEl.dataset.val);
+    if (!info) return;
+    jointHoverTimer = setTimeout(() => {
+      jointHoverTimer = null;
+      if (jointHoverOptEl === optEl && activeSelect && !menu.hidden) {
+        showJointPreview(optEl, info);
+      }
+    }, JOINT_HOVER_DELAY_MS);
+  }
+
   let activeSelect = null;
   let highlightedIdx = -1;
 
@@ -75,6 +206,7 @@ export function installCustomSelects() {
   }
 
   function close(restoreFocus = false) {
+    hideJointPreview();
     if (!activeSelect) return;
     const prev = activeSelect;
     prev.classList.remove('is-open');
@@ -82,6 +214,8 @@ export function installCustomSelects() {
     highlightedIdx = -1;
     menu.hidden = true;
     menu.innerHTML = '';
+    prev.dispatchEvent(new CustomEvent('sw-select-hover', { bubbles: true, detail: { value: null } }));
+    prev.dispatchEvent(new CustomEvent('sw-select-close', { bubbles: true }));
     if (restoreFocus && document.contains(prev)) {
       prev.focus();
     }
@@ -192,20 +326,36 @@ export function installCustomSelects() {
 
   menu.addEventListener('pointermove', (e) => {
     const optEl = e.target.closest('.sw-select-opt:not(.is-disabled)');
-    if (!optEl) return;
+    if (!optEl) {
+      hideJointPreview();
+      return;
+    }
     const items = getEnabledItems();
     const idx = items.indexOf(optEl);
     if (idx >= 0 && idx !== highlightedIdx) {
       setHighlight(idx, false);
+      activeSelect?.dispatchEvent(
+        new CustomEvent('sw-select-hover', { bubbles: true, detail: { value: optEl.dataset.val } })
+      );
     }
+    scheduleJointHover(optEl);
   });
 
   menu.addEventListener('mouseleave', () => {
+    hideJointPreview();
     getEnabledItems().forEach((el) => el.classList.remove('is-hover'));
     highlightedIdx = -1;
+    activeSelect?.dispatchEvent(
+      new CustomEvent('sw-select-hover', { bubbles: true, detail: { value: null } })
+    );
+  });
+
+  menu.addEventListener('scroll', () => {
+    hideJointPreview();
   });
 
   menu.addEventListener('click', (e) => {
+    hideJointPreview();
     const optEl = e.target.closest('.sw-select-opt:not(.is-disabled)');
     if (!optEl) return;
     commitValue(optEl.dataset.val);

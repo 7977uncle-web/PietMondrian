@@ -1,5 +1,6 @@
 // src/ui/contextMenu.js
 import { PANEL_MATERIALS } from '../core/panels.js';
+import { DEFAULT_ENABLED_JOINTS, normalizeEnabledJointTypes } from '../core/jointRegistry.js';
 
 function arePairsConnected(pairs) {
   if (!pairs || pairs.length === 0) return true;
@@ -16,29 +17,85 @@ function arePairsConnected(pairs) {
   return ids.every((id) => find(id) === root);
 }
 
-function pairOptions(selected, allowOuter) {
-  return `
-    <option value="none" ${selected === 'none' ? 'selected' : ''}>None (No Joint)</option>
-    <option value="inner_brace" ${selected === 'inner_brace' ? 'selected' : ''}>Inner Brace</option>
-    <option value="insertion" ${selected === 'insertion' ? 'selected' : ''}>Insertion (Hidden)</option>
-    ${allowOuter ? `<option value="outer_brace" ${selected === 'outer_brace' ? 'selected' : ''}>Outer Brace</option>` : ''}
-  `;
+function pairOptions(selected, allowOuter, enabledJointTypes) {
+  const en = normalizeEnabledJointTypes(enabledJointTypes);
+  const opts = [`<option value="none" ${selected === 'none' ? 'selected' : ''}>None (No Joint)</option>`];
+  if (en.inner_brace || selected === 'inner_brace') {
+    opts.push(`<option value="inner_brace" ${selected === 'inner_brace' ? 'selected' : ''}>Inner Gusset (No Plate)</option>`);
+  }
+  if (en.inner_brace_flush || selected === 'inner_brace_flush') {
+    opts.push(`<option value="inner_brace_flush" ${selected === 'inner_brace_flush' ? 'selected' : ''}>Inner Brace · Flush (C-14)</option>`);
+  }
+  if (en.inner_brace_overlay || selected === 'inner_brace_overlay') {
+    opts.push(`<option value="inner_brace_overlay" ${selected === 'inner_brace_overlay' ? 'selected' : ''}>Inner Brace · Overlay (C-20)</option>`);
+  }
+  if (en.insertion || selected === 'insertion') {
+    opts.push(`<option value="insertion" ${selected === 'insertion' ? 'selected' : ''}>Insertion (No Hole)</option>`);
+  }
+  if (en.insertion_holed || selected === 'insertion_holed') {
+    opts.push(`<option value="insertion_holed" ${selected === 'insertion_holed' ? 'selected' : ''}>Insertion w/ Hole</option>`);
+  }
+  if (en.outer_slot_insertion || selected === 'outer_slot_insertion') {
+    opts.push(`<option value="outer_slot_insertion" ${selected === 'outer_slot_insertion' ? 'selected' : ''}>Outer-Slot Pull Connector</option>`);
+  }
+  if (allowOuter && (en.outer_brace || selected === 'outer_brace')) {
+    opts.push(`<option value="outer_brace" ${selected === 'outer_brace' ? 'selected' : ''}>Outer Brace</option>`);
+  }
+  return opts.join('');
 }
 
-function groupOptions(selected, allowOuter) {
+function groupOptions(
+  selected,
+  allowOuter,
+  {
+    enabledJointTypes = DEFAULT_ENABLED_JOINTS,
+    canCornerInsertion = false,
+    canLBlock = false,
+    canCornerBlock = false,
+  } = {}
+) {
+  const en = normalizeEnabledJointTypes(enabledJointTypes);
   const mixedOpt =
     selected === 'mixed'
       ? '<option value="mixed" selected disabled>Mixed (set all…)</option>'
       : '';
-  return `
-    ${mixedOpt}
-    <option value="default" ${selected === 'default' ? 'selected' : ''}>Default (Minimal Inner)</option>
-    <option value="default_insertion" ${selected === 'default_insertion' ? 'selected' : ''}>Default (Minimal Insertion)</option>
-    <option value="inner_brace" ${selected === 'inner_brace' ? 'selected' : ''}>Inner Brace (All)</option>
-    <option value="insertion" ${selected === 'insertion' ? 'selected' : ''}>Insertion (All)</option>
-    ${allowOuter ? `<option value="outer_brace" ${selected === 'outer_brace' ? 'selected' : ''}>Outer Brace (Valid)</option>` : ''}
-    <option value="none" ${selected === 'none' ? 'selected' : ''}>None (No Joint)</option>
-  `;
+  const opts = [mixedOpt, `<option value="default" ${selected === 'default' ? 'selected' : ''}>Default (Minimal)</option>`];
+
+  if (en.insertion || en.insertion_holed) {
+    opts.push(`<option value="default_insertion" ${selected === 'default_insertion' ? 'selected' : ''}>Default (Minimal Insertion)</option>`);
+  }
+  if (en.inner_brace || selected === 'inner_brace') {
+    opts.push(`<option value="inner_brace" ${selected === 'inner_brace' ? 'selected' : ''}>Inner Gusset · No Plate (All)</option>`);
+  }
+  if (en.inner_brace_flush || selected === 'inner_brace_flush') {
+    opts.push(`<option value="inner_brace_flush" ${selected === 'inner_brace_flush' ? 'selected' : ''}>Inner Brace · Flush C-14 (All)</option>`);
+  }
+  if (en.inner_brace_overlay || selected === 'inner_brace_overlay') {
+    opts.push(`<option value="inner_brace_overlay" ${selected === 'inner_brace_overlay' ? 'selected' : ''}>Inner Brace · Overlay C-20 (All)</option>`);
+  }
+  if (en.insertion || selected === 'insertion') {
+    opts.push(`<option value="insertion" ${selected === 'insertion' ? 'selected' : ''}>Insertion · No Hole (All)</option>`);
+  }
+  if (en.insertion_holed || selected === 'insertion_holed') {
+    opts.push(`<option value="insertion_holed" ${selected === 'insertion_holed' ? 'selected' : ''}>Insertion w/ Hole (All)</option>`);
+  }
+  if (en.outer_slot_insertion || selected === 'outer_slot_insertion') {
+    opts.push(`<option value="outer_slot_insertion" ${selected === 'outer_slot_insertion' ? 'selected' : ''}>Outer-Slot Pull Connector (All)</option>`);
+  }
+  if ((canCornerInsertion && en.corner_insertion) || selected === 'corner_insertion') {
+    opts.push(`<option value="corner_insertion" ${selected === 'corner_insertion' ? 'selected' : ''}>3-Way Corner Insertion (Hidden)</option>`);
+  }
+  if (allowOuter && (en.outer_brace || selected === 'outer_brace')) {
+    opts.push(`<option value="outer_brace" ${selected === 'outer_brace' ? 'selected' : ''}>Outer Brace (Valid)</option>`);
+  }
+  if ((canLBlock && en.l_block) || selected === 'l_block') {
+    opts.push(`<option value="l_block" ${selected === 'l_block' ? 'selected' : ''}>2-Way L-Block Cube (Tap Req.)</option>`);
+  }
+  if ((canCornerBlock && en.corner_block) || selected === 'corner_block') {
+    opts.push(`<option value="corner_block" ${selected === 'corner_block' ? 'selected' : ''}>3-Way Corner Block Cube (Tap Req.)</option>`);
+  }
+  opts.push(`<option value="none" ${selected === 'none' ? 'selected' : ''}>None (No Joint)</option>`);
+  return opts.join('');
 }
 
 function materialSelectOptions(selectedId) {
@@ -85,6 +142,8 @@ export function mountContextMenu({
   onDeleteOpening,
   onHoverOpening,
   onMergeCell,
+  onSplitCell,
+  onPreviewSplitCell,
   onHoverCell,
   onStartAddCell,
   onStartAddRail,
@@ -97,6 +156,7 @@ export function mountContextMenu({
   onSetFaceJointType,
   onHoverPair,
   onSelectFullRailLine,
+  onSetRailsCapOthers,
   onTrimRail,
   onPreviewRailCut,
   onDeleteSelectedRails,
@@ -104,6 +164,11 @@ export function mountContextMenu({
   onPaste,
   onUndo,
   onClearSelection,
+  onSetPanelMaterial,
+  onSetPanelMount,
+  onSetPanelFlushMethod,
+  onMergeOverlay,
+  onDeletePanel,
   onClose,
 }) {
   const el = document.createElement('div');
@@ -150,9 +215,74 @@ export function mountContextMenu({
 
     el.classList.toggle('node-mode', ctx.mode === 'node');
     el.classList.toggle('rail-mode', ctx.mode === 'rail');
+    el.classList.toggle('panel-mode', ctx.mode === 'panel');
     const restorableCount = ctx.restorableRails?.length || 0;
 
-    if (ctx.step === 'restore-rail') {
+    if (ctx.mode === 'panel') {
+      const p = ctx.panel;
+      const cut = ctx.cut;
+      const mount = p.mount || 'flush';
+      const flushMethod = ctx.flushMethod || 'insertion_holed';
+      el.innerHTML = `
+        <div class="ctx-head" title="Drag to move">
+          <span><span class="ctx-grip">⋮⋮</span>Panel ${p.label || p.id}</span>
+          <span class="ctx-sub">${cut.cutU}×${cut.cutV}×${cut.thickness}</span>
+        </div>
+        <div class="ctx-row">
+          <span>Material</span>
+          <select id="ctx-panel-mat" style="max-width:168px;">${materialSelectOptions(cut.materialId || 'unassigned')}</select>
+        </div>
+        <div class="ctx-row">
+          <span>Mount</span>
+          <select id="ctx-panel-mount" style="max-width:168px;">
+            <option value="slot" ${mount === 'slot' ? 'selected' : ''} ${ctx.slotDisabled ? 'disabled' : ''}>
+              Slot ${ctx.slotDisabled ? `(${ctx.slotReason})` : ''}
+            </option>
+            <option value="flush" ${mount === 'flush' ? 'selected' : ''}>Flush (Inside)</option>
+            <option value="overlay" ${mount === 'overlay' ? 'selected' : ''} ${!ctx.overlayAllowed ? 'disabled' : ''}>
+              Overlay ${ctx.overlayAllowed ? '(Exterior)' : '(Exterior only)'}
+            </option>
+          </select>
+        </div>
+        ${
+          mount === 'flush'
+            ? `
+          <div class="ctx-row">
+            <span>Flush</span>
+            <select id="ctx-panel-flush" style="max-width:168px;">
+              <option value="insertion_holed" ${flushMethod === 'insertion_holed' ? 'selected' : ''}>Insertion w/ Hole</option>
+              <option value="arm_screwed" ${flushMethod === 'arm_screwed' ? 'selected' : ''}>Arms (Screw Hole)</option>
+              <option value="arm_screwless" ${flushMethod === 'arm_screwless' ? 'selected' : ''}>Arms (Screwless)</option>
+            </select>
+          </div>`
+            : ''
+        }
+        ${
+          ctx.mergeables?.length > 0
+            ? `
+          <div class="ctx-sep"></div>
+          ${ctx.mergeables
+            .map(
+              (m) => `
+              <button type="button" class="ctx-btn add" data-ctx-panel-merge="${m.panelId}">
+                <span>⊕ Merge Overlay w/ Panel ${m.label}</span>
+                <span class="ctx-sub">combine</span>
+              </button>`
+            )
+            .join('')}`
+            : ''
+        }
+        <div class="ctx-sep"></div>
+        <button type="button" class="ctx-btn del" data-ctx-panel-del="1">
+          <span>− Hide / Delete Sheet</span>
+          <span class="ctx-sub">remove</span>
+        </button>
+        <button type="button" class="ctx-btn" data-ctx-undo="1" ${ctx.historyCount > 0 ? '' : 'disabled'}>
+          <span>↶ Undo</span>
+          <span class="ctx-sub">${ctx.historyCount} left</span>
+        </button>
+      `;
+    } else if (ctx.step === 'restore-rail') {
       el.innerHTML = renderRestoreList('Add Rail Back');
     } else if (ctx.step === 'opening-add') {
       const addable = (ctx.openings || []).filter((o) => !o.hasPanel);
@@ -176,6 +306,19 @@ export function mountContextMenu({
             <option value="overlay" ${ctx.mount === 'overlay' ? 'selected' : ''} ${anyOverlay ? '' : 'disabled'}>Overlay ${anyOverlay ? '' : '(Exterior only)'}</option>
           </select>
         </div>
+        ${
+          (ctx.mount || 'flush') === 'flush'
+            ? `
+        <div class="ctx-row">
+          <span>Flush method</span>
+          <select id="ctx-flush-method">
+            <option value="insertion_holed" ${(ctx.flushMethod || 'insertion_holed') === 'insertion_holed' ? 'selected' : ''}>Insertion w/ Hole</option>
+            <option value="arm_screwed" ${ctx.flushMethod === 'arm_screwed' ? 'selected' : ''}>Arms (Screw Hole)</option>
+            <option value="arm_screwless" ${ctx.flushMethod === 'arm_screwless' ? 'selected' : ''}>Arms (Screwless)</option>
+          </select>
+        </div>`
+            : ''
+        }
         <div class="ctx-row">
           <span>Material</span>
           <select id="ctx-material" style="max-width:168px;">${materialSelectOptions(ctx.materialId || 'unassigned')}</select>
@@ -246,12 +389,36 @@ export function mountContextMenu({
             <span>↔ Select Full Line</span>
             <span class="ctx-sub">collinear run</span>
           </button>
+        ` : ''}
+        ${
+          ctx.capStatus?.canCap
+            ? `
+          <button type="button" class="ctx-btn" data-rail-cap="cap" ${ctx.capStatus.allCapping ? 'disabled' : ''}>
+            <span>${ctx.capStatus.allCapping ? '✓' : '⇪'} ${multi ? 'These Rails Cap Others' : 'This Rail Caps Others'}</span>
+            <span class="ctx-sub">${
+              ctx.capStatus.allCapping
+                ? `all ${ctx.capStatus.totalJointNodes} joints`
+                : `${ctx.capStatus.cappingCount}/${ctx.capStatus.totalJointNodes} joints`
+            }</span>
+          </button>
+          ${
+            ctx.capStatus.overrideCount > 0
+              ? `
+          <button type="button" class="ctx-btn" data-rail-cap="reset">
+            <span>↺ Reset Cap Priority</span>
+            <span class="ctx-sub">use global XYZ</span>
+          </button>`
+              : ''
+          }`
+            : ''
+        }
+        ${!multi ? `
           <button type="button" class="ctx-btn" data-step="rail-cut">
             <span>✂ Cut / Trim Rail</span>
             <span class="ctx-sub">${ctx.lengthMm} mm ▸</span>
           </button>
-          <div class="ctx-sep"></div>
         ` : ''}
+        <div class="ctx-sep"></div>
         <button type="button" class="ctx-btn" data-ctx-copy="rails">
           <span>⎘ Copy ${multi ? `${ctx.edgeIds.length} Rails` : 'Rail'}</span>
           <span class="ctx-sub">Ctrl+C</span>
@@ -308,8 +475,20 @@ export function mountContextMenu({
       </button>
     `;
     } else if (ctx.mode === 'node') {
-      const { node, edges, pairs = [], groupType = 'default', joinShape = 'corner', railPriority = null } = ctx;
+      const {
+        node,
+        edges,
+        pairs = [],
+        groupType = 'default',
+        joinShape = 'corner',
+        railPriority = null,
+        enabledJointTypes = DEFAULT_ENABLED_JOINTS,
+        canCornerInsertion = false,
+        canLBlock = false,
+        canCornerBlock = false,
+      } = ctx;
       const anyOuterAllowed = pairs.some((pr) => pr.canOuterBrace);
+      const groupOptCtx = { enabledJointTypes, canCornerInsertion, canLBlock, canCornerBlock };
       const connected = arePairsConnected(pairs);
       const warnHtml = connected ? '' : '<div class="ctx-warn">⚠ Unconnected rail at this node — add a joint.</div>';
       const activeCount = pairs.filter((pr) => pr.type !== 'none').length;
@@ -333,7 +512,7 @@ export function mountContextMenu({
           ${pairs.length > 0 ? `
             <div class="ctx-row">
               <span>All Connections</span>
-              <select id="ctx-joint-all">${groupOptions(groupType, anyOuterAllowed)}</select>
+              <select id="ctx-joint-all">${groupOptions(groupType, anyOuterAllowed, groupOptCtx)}</select>
             </div>
             <button type="button" class="ctx-btn" data-step="node-pairs">
               <span>⚙ Individual Connections</span>
@@ -377,7 +556,7 @@ export function mountContextMenu({
           ${warnHtml}
           <div class="ctx-row">
             <span>Set All (Group)</span>
-            <select id="ctx-joint-all">${groupOptions(groupType, anyOuterAllowed)}</select>
+            <select id="ctx-joint-all">${groupOptions(groupType, anyOuterAllowed, groupOptCtx)}</select>
           </div>
           <div class="ctx-sep"></div>
           <div class="ctx-pair-list">
@@ -386,7 +565,7 @@ export function mountContextMenu({
                 (pr, idx) => `
                 <div class="ctx-row hoverable" data-pair-idx="${idx}">
                   <span style="font-family: ui-monospace, Consolas, monospace;">${pr.label}</span>
-                  <select data-pair-key="${pr.key}">${pairOptions(pr.type, pr.canOuterBrace)}</select>
+                  <select data-pair-key="${pr.key}">${pairOptions(pr.type, pr.canOuterBrace, enabledJointTypes)}</select>
                 </div>`
               )
               .join('')}
@@ -419,6 +598,10 @@ export function mountContextMenu({
             <span><span class="ctx-grip">⋮⋮</span>Cell ${ctx.cellLabel}</span>
             <span class="ctx-sub">volume</span>
           </div>
+          <button type="button" class="ctx-btn" data-step="split-cell">
+            <span>✂ Split Cell</span>
+            <span class="ctx-sub">X / Y / Z ▸</span>
+          </button>
           <button type="button" class="ctx-btn" data-step="merge-cell" ${mergeNeighbors.length ? '' : 'disabled'}>
             <span>⊕ Merge Cell</span>
             <span class="ctx-sub">${mergeNeighbors.length ? `${mergeNeighbors.length} match ▸` : 'no full neighbor'}</span>
@@ -445,6 +628,53 @@ export function mountContextMenu({
           <span>↶ Undo</span>
           <span class="ctx-sub">${ctx.historyCount} left</span>
         </button>
+        `;
+      } else if (ctx.step === 'split-cell') {
+        const sp = ctx.split || { axis: 'y', ratio: 0.5, mount: 'flush' };
+        const pct = Math.round(sp.ratio * 1000) / 10;
+        const b = ctx.cellBounds;
+        const p = ctx.profile || 20;
+        let baysHtml = '';
+        let valid = true;
+        if (b) {
+          const minK = `${sp.axis}0`;
+          const maxK = `${sp.axis}1`;
+          const span = b[maxK] - b[minK];
+          const coord = b[minK] + span * sp.ratio;
+          const clearA = Math.round((coord - b[minK] - p) * 10) / 10;
+          const clearB = Math.round((b[maxK] - coord - p) * 10) / 10;
+          valid = clearA >= p && clearB >= p;
+          baysHtml = valid
+            ? `${clearA} mm  |  ${clearB} mm`
+            : `Too narrow (< ${p} mm min)`;
+        }
+        el.innerHTML = `
+          <div class="ctx-head" title="Drag to move">
+            <button type="button" class="ctx-back" data-step="root">← Back</button>
+            <span><span class="ctx-grip">⋮⋮</span>Split Cell ${ctx.cellLabel}</span>
+          </div>
+          <div class="ctx-split-box">
+            <div class="seg-group">
+              <button type="button" class="${sp.axis === 'x' ? 'active' : ''}" data-ctx-split-axis="x">X · Wall</button>
+              <button type="button" class="${sp.axis === 'y' ? 'active' : ''}" data-ctx-split-axis="y">Y · Shelf</button>
+              <button type="button" class="${sp.axis === 'z' ? 'active' : ''}" data-ctx-split-axis="z">Z · Depth</button>
+            </div>
+            <div class="ctx-split-pos-row">
+              <span>Position</span>
+              <strong id="ctx-split-pct" class="mono">${pct}%</strong>
+            </div>
+            <input id="ctx-split-ratio" type="range" min="5" max="95" step="0.5" value="${pct}" />
+            <div id="ctx-split-bays" class="ctx-split-bays mono" style="color:${valid ? 'var(--blue-ink)' : 'var(--red-ink)'};">${baysHtml}</div>
+            <div class="ctx-split-commit">
+              <select id="ctx-split-mount" title="Panel mount">
+                <option value="flush" ${sp.mount === 'flush' ? 'selected' : ''}>Flush</option>
+                <option value="slot" ${sp.mount === 'slot' ? 'selected' : ''}>Slot</option>
+                <option value="overlay" ${sp.mount === 'overlay' ? 'selected' : ''}>Overlay</option>
+                <option value="none" ${sp.mount === 'none' ? 'selected' : ''}>Open frame</option>
+              </select>
+              <button type="button" id="ctx-split-apply" class="btn-primary" data-ctx-split-apply="1" ${valid ? '' : 'disabled'}>Split Cell</button>
+            </div>
+          </div>
         `;
       } else if (ctx.step === 'merge-cell') {
         el.innerHTML = `
@@ -484,7 +714,8 @@ export function mountContextMenu({
           { value: 'default', label: 'Default (Minimal Inner)', sub: 'bottom first' },
           { value: 'default_insertion', label: 'Default (Minimal Insertion)', sub: 'hidden minimal' },
           { value: 'inner_brace', label: 'Inner Brace (All)', sub: `${fj?.totalCorners || 0} corners` },
-          { value: 'insertion', label: 'Insertion (All)', sub: 'hidden all' },
+          { value: 'insertion', label: 'Insertion · No Hole (All)', sub: 'hidden all' },
+          { value: 'insertion_holed', label: 'Insertion w/ Hole (All)', sub: 'flush mount' },
           ...(fj?.canOuterBrace
             ? [{ value: 'outer_brace', label: 'Outer Brace', sub: 'L / T / Cross' }]
             : []),
@@ -587,10 +818,35 @@ export function mountContextMenu({
       return;
     }
 
+    if (e.target.closest('[data-ctx-panel-del]') && ctx.mode === 'panel') {
+      const panelId = ctx.panel.id;
+      close();
+      onDeletePanel?.(panelId);
+      return;
+    }
+
+    const panelMergeBtn = e.target.closest('[data-ctx-panel-merge]');
+    if (panelMergeBtn && ctx.mode === 'panel') {
+      const panelId = ctx.panel.id;
+      const targetId = panelMergeBtn.dataset.ctxPanelMerge;
+      close();
+      onMergeOverlay?.(panelId, targetId);
+      return;
+    }
+
     if (e.target.closest('[data-rail-full-line]')) {
       const edgeId = ctx.edgeId;
       close();
       onSelectFullRailLine?.(edgeId);
+      return;
+    }
+
+    const capBtn = e.target.closest('[data-rail-cap]');
+    if (capBtn) {
+      const ids = [...ctx.edgeIds];
+      const reset = capBtn.dataset.railCap === 'reset';
+      close();
+      onSetRailsCapOthers?.(ids, { reset });
       return;
     }
 
@@ -622,6 +878,10 @@ export function mountContextMenu({
       onHoverCell?.(null);
       onHoverRail?.(null);
       onHoverPair?.(null);
+      if (ctx.mode === 'cell' && ctx.step === 'split-cell') {
+        const res = onPreviewSplitCell?.(ctx.cellId, { ...ctx.split, applySnap: true, showGuide: true });
+        if (res && typeof res.ratio === 'number') ctx.split.ratio = res.ratio;
+      }
       if (ctx.mode === 'rail' && ctx.step === 'rail-cut') {
         ctx.cutSide = ctx.cutSide || 'start';
         const val = Number(ctx.cutLen);
@@ -632,6 +892,22 @@ export function mountContextMenu({
         onPreviewRailCut?.(null);
       }
       render();
+      return;
+    }
+
+    const splitAxisBtn = e.target.closest('[data-ctx-split-axis]');
+    if (splitAxisBtn && ctx.mode === 'cell') {
+      ctx.split.axis = splitAxisBtn.dataset.ctxSplitAxis;
+      const res = onPreviewSplitCell?.(ctx.cellId, { axis: ctx.split.axis, applySnap: true, showGuide: true });
+      if (res && typeof res.ratio === 'number') ctx.split.ratio = res.ratio;
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-ctx-split-apply]') && ctx.mode === 'cell') {
+      const { cellId, split } = ctx;
+      close();
+      onSplitCell?.(cellId, { ...split });
       return;
     }
 
@@ -697,8 +973,9 @@ export function mountContextMenu({
       const op = (ctx.openings || []).find((o) => o.key === addOpenBtn.dataset.addOpeningKey);
       const mount = ctx.mount || 'flush';
       const materialId = ctx.materialId || 'unassigned';
+      const flushMethod = mount === 'flush' ? (ctx.flushMethod || 'insertion_holed') : null;
       close();
-      if (op) onAddOpening?.(op, mount, materialId);
+      if (op) onAddOpening?.(op, mount, materialId, flushMethod);
       return;
     }
 
@@ -712,7 +989,34 @@ export function mountContextMenu({
 
 
   el.addEventListener('input', (e) => {
-    if (ctx && e.target.id === 'ctx-cut-len') {
+    if (!ctx) return;
+    if (e.target.id === 'ctx-split-ratio' && ctx.mode === 'cell') {
+      const rawRatio = Number(e.target.value) / 100;
+      const res = onPreviewSplitCell?.(ctx.cellId, { ratio: rawRatio, applySnap: true, showGuide: true });
+      const snapped = res && typeof res.ratio === 'number' ? res.ratio : rawRatio;
+      ctx.split.ratio = snapped;
+      const pctEl = el.querySelector('#ctx-split-pct');
+      if (pctEl) pctEl.textContent = `${Math.round(snapped * 1000) / 10}%`;
+      if (ctx.cellBounds) {
+        const p = ctx.profile || 20;
+        const b = ctx.cellBounds;
+        const minK = `${ctx.split.axis}0`;
+        const maxK = `${ctx.split.axis}1`;
+        const coord = b[minK] + (b[maxK] - b[minK]) * snapped;
+        const clearA = Math.round((coord - b[minK] - p) * 10) / 10;
+        const clearB = Math.round((b[maxK] - coord - p) * 10) / 10;
+        const valid = clearA >= p && clearB >= p;
+        const baysEl = el.querySelector('#ctx-split-bays');
+        if (baysEl) {
+          baysEl.textContent = valid ? `${clearA} mm  |  ${clearB} mm` : `Too narrow (< ${p} mm min)`;
+          baysEl.style.color = valid ? 'var(--blue-ink)' : 'var(--red-ink)';
+        }
+        const applyBtn = el.querySelector('#ctx-split-apply');
+        if (applyBtn) applyBtn.disabled = !valid;
+      }
+      return;
+    }
+    if (e.target.id === 'ctx-cut-len') {
       ctx.cutLen = e.target.value;
       const val = Number(ctx.cutLen);
       if (Number.isFinite(val) && val > 0) {
@@ -725,8 +1029,26 @@ export function mountContextMenu({
 
   el.addEventListener('change', (e) => {
     if (!ctx) return;
-    if (e.target.id === 'ctx-mount') {
+    if (e.target.id === 'ctx-panel-mat' && ctx.mode === 'panel') {
+      const refreshed = onSetPanelMaterial?.(ctx.panel.id, { materialId: e.target.value });
+      if (refreshed) Object.assign(ctx, refreshed);
+      render();
+    } else if (e.target.id === 'ctx-panel-mount' && ctx.mode === 'panel') {
+      const refreshed = onSetPanelMount?.(ctx.panel.id, e.target.value);
+      if (refreshed) Object.assign(ctx, refreshed);
+      render();
+    } else if (e.target.id === 'ctx-panel-flush' && ctx.mode === 'panel') {
+      const refreshed = onSetPanelFlushMethod?.(ctx.panel.id, e.target.value);
+      if (refreshed) Object.assign(ctx, refreshed);
+      render();
+    } else if (e.target.id === 'ctx-split-mount' && ctx.mode === 'cell') {
+      ctx.split.mount = e.target.value;
+      onPreviewSplitCell?.(ctx.cellId, { mount: ctx.split.mount });
+    } else if (e.target.id === 'ctx-mount') {
       ctx.mount = e.target.value;
+      render();
+    } else if (e.target.id === 'ctx-flush-method') {
+      ctx.flushMethod = e.target.value;
     } else if (e.target.id === 'ctx-material') {
       ctx.materialId = e.target.value;
     } else if (e.target.id === 'ctx-node-priority') {
@@ -749,6 +1071,11 @@ export function mountContextMenu({
       if (refreshed?.pairs) {
         ctx.pairs = refreshed.pairs.map((p) => ({ ...p }));
         ctx.groupType = refreshed.groupType;
+        if (refreshed.node) ctx.node = refreshed.node;
+        if (refreshed.edges) ctx.edges = refreshed.edges;
+        if (refreshed.canCornerInsertion != null) ctx.canCornerInsertion = refreshed.canCornerInsertion;
+        if (refreshed.canLBlock != null) ctx.canLBlock = refreshed.canLBlock;
+        if (refreshed.canCornerBlock != null) ctx.canCornerBlock = refreshed.canCornerBlock;
       }
       render();
     } else if (e.target.dataset.pairKey) {
@@ -758,6 +1085,7 @@ export function mountContextMenu({
       if (refreshed?.pairs) {
         ctx.pairs = refreshed.pairs.map((p) => ({ ...p }));
         ctx.groupType = refreshed.groupType;
+        if (refreshed.node) ctx.node = refreshed.node;
       }
       render();
     }
@@ -781,8 +1109,9 @@ export function mountContextMenu({
     }
     const pairRow = e.target.closest('[data-pair-idx]');
     if (pairRow) {
+      if (el.querySelector('select.is-open')) return;
       const pr = ctx.pairs?.[Number(pairRow.dataset.pairIdx)];
-      if (pr) onHoverPair?.({ node: ctx.node, d1: pr.d1, d2: pr.d2 });
+      if (pr) onHoverPair?.({ node: ctx.node, d1: pr.d1, d2: pr.d2, previewType: pr.type });
       return;
     }
     const fjBtn = e.target.closest('[data-face-joint-key]');
@@ -816,7 +1145,9 @@ export function mountContextMenu({
     onHoverOpening?.(null);
     onHoverCell?.(null);
     onHoverRail?.(null);
-    onHoverPair?.(null);
+    if (!el.querySelector('select.is-open')) {
+      onHoverPair?.(null);
+    }
   });
 
   el.addEventListener('pointerleave', () => {
@@ -824,7 +1155,39 @@ export function mountContextMenu({
     onHoverOpening?.(null);
     onHoverCell?.(null);
     onHoverRail?.(null);
-    onHoverPair?.(null);
+    if (!el.querySelector('select.is-open')) {
+      onHoverPair?.(null);
+    }
+  });
+
+  // Live 3D corner preview while hovering options inside an open joint dropdown
+  el.addEventListener('sw-select-hover', (e) => {
+    if (!ctx || !ctx.node) return;
+    const sel = e.target;
+    if (!sel || sel.tagName !== 'SELECT') return;
+    const val = e.detail?.value;
+
+    if (sel.dataset.pairKey) {
+      const pr = ctx.pairs?.find((p) => p.key === sel.dataset.pairKey);
+      if (!pr) return;
+      const previewType = val && val !== 'mixed' ? val : pr.type;
+      onHoverPair?.({ node: ctx.node, d1: pr.d1, d2: pr.d2, previewType });
+      return;
+    }
+
+    if (sel.id === 'ctx-joint-all' && ctx.pairs?.length) {
+      if (!val || val === 'mixed') {
+        onHoverPair?.(null);
+        return;
+      }
+      onHoverPair?.({ node: ctx.node, pairs: ctx.pairs, previewType: val });
+    }
+  });
+
+  el.addEventListener('sw-select-close', () => {
+    if (!el.matches(':hover')) {
+      onHoverPair?.(null);
+    }
   });
   el.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -839,6 +1202,9 @@ export function mountContextMenu({
     open({
       cellId,
       cellLabel,
+      cellBounds = null,
+      profile = 20,
+      preview = null,
       faces,
       faceJoints = [],
       mergeNeighbors = [],
@@ -846,14 +1212,21 @@ export function mountContextMenu({
       x,
       y,
       defaultMount = 'flush',
-      canPaste = false,   // <-- added
-      pasteLabel = '',    // <-- added
-      historyCount = 0,   // <-- added
+      canPaste = false,
+      pasteLabel = '',
+      historyCount = 0,
     }) {
       ctx = {
         mode: 'cell',
         cellId,
         cellLabel,
+        cellBounds,
+        profile,
+        split: {
+          axis: preview?.axis || 'y',
+          ratio: typeof preview?.ratio === 'number' ? preview.ratio : 0.5,
+          mount: preview?.mount || (defaultMount === 'none' ? 'flush' : defaultMount),
+        },
         faces,
         faceJoints,
         mergeNeighbors,
@@ -863,13 +1236,31 @@ export function mountContextMenu({
         y,
         step: 'root',
         mount: defaultMount === 'none' ? 'flush' : defaultMount,
-        canPaste,         // <-- added
-        pasteLabel,       // <-- added
-        historyCount,     // <-- added
+        canPaste,
+        pasteLabel,
+        historyCount,
       };
       render();
     },
-    openNode({ node, edges, pairs = [], groupType = 'default', joinShape = 'corner', railPriority = null, restorableRails = [], openings = [], defaultMount = 'flush', defaultMaterialId = 'unassigned', x, y }) {
+    openNode({
+      node,
+      edges,
+      pairs = [],
+      groupType = 'default',
+      joinShape = 'corner',
+      railPriority = null,
+      restorableRails = [],
+      openings = [],
+      defaultMount = 'flush',
+      defaultMaterialId = 'unassigned',
+      defaultFlushMethod = 'insertion_holed',
+      enabledJointTypes = DEFAULT_ENABLED_JOINTS,
+      canCornerInsertion = false,
+      canLBlock = false,
+      canCornerBlock = false,
+      x,
+      y,
+    }) {
       ctx = {
         mode: 'node',
         node,
@@ -881,14 +1272,19 @@ export function mountContextMenu({
         restorableRails,
         openings,
         mount: defaultMount === 'none' ? 'flush' : defaultMount,
+        flushMethod: defaultFlushMethod || 'insertion_holed',
         materialId: defaultMaterialId || 'unassigned',
+        enabledJointTypes,
+        canCornerInsertion,
+        canLBlock,
+        canCornerBlock,
         x,
         y,
         step: 'root',
       };
       render();
     },
-    openRail({ edgeId, edgeIds, axis, lengthMm, openings = [], defaultMount = 'flush', defaultMaterialId = 'unassigned', canPaste = false, pasteLabel = '', x, y }) {
+    openRail({ edgeId, edgeIds, axis, lengthMm, openings = [], capStatus = null, defaultMount = 'flush', defaultMaterialId = 'unassigned', defaultFlushMethod = 'insertion_holed', canPaste = false, pasteLabel = '', x, y }) {
       ctx = {
         mode: 'rail',
         edgeId,
@@ -897,10 +1293,40 @@ export function mountContextMenu({
         lengthMm: Math.round(lengthMm || 0),
         cutLen: Math.round(lengthMm || 0),
         openings,
+        capStatus,
         mount: defaultMount === 'none' ? 'flush' : defaultMount,
+        flushMethod: defaultFlushMethod || 'insertion_holed',
         materialId: defaultMaterialId || 'unassigned',
         canPaste,
         pasteLabel,
+        x,
+        y,
+        step: 'root',
+      };
+      render();
+    },
+    openPanel({
+      panel,
+      cut,
+      flushMethod = 'insertion_holed',
+      slotDisabled = false,
+      slotReason = '',
+      overlayAllowed = false,
+      mergeables = [],
+      historyCount = 0,
+      x,
+      y,
+    }) {
+      ctx = {
+        mode: 'panel',
+        panel,
+        cut,
+        flushMethod,
+        slotDisabled,
+        slotReason,
+        overlayAllowed,
+        mergeables,
+        historyCount,
         x,
         y,
         step: 'root',

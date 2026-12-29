@@ -12,6 +12,11 @@ import {
   getMergeableNeighbors,
   snapSplitRatio,
   setPanelMount,
+  setPanelFlushMethod,
+  moveFlushArm,
+  deleteFlushArm,
+  addFlushArm,
+  setFlushArmScrewed,
   setPanelEnabled,
   setPanelMaterial,
   mergeOverlayPanels,
@@ -36,6 +41,16 @@ import {
   deleteOpeningPanel,
   getNodeRailPriority,
   setNodeRailPriority,
+  getRailCapStatus,
+  setRailsCapOthers,
+  getGlobalAxisPriority,
+  setGlobalAxisPriority,
+  setProjectEnabledJointTypes,
+  resyncTopologyEdges,
+  getStockBarLength,
+  setStockBarLength,
+  getFloorLegInfo,
+  setFloorLegClearance,
 } from './core/topology.js';
 import {
   getNodeConnectionPairs,
@@ -44,18 +59,51 @@ import {
   getCellFaceJointSummaries,
   setCellFaceConnectionType,
   validateStructureAndJoints,
+  getEnabledJointTypes,
+  getKitEnabledMap,
+  countEnabledJointTypes,
+  isBlockJoint,
+  JOINT_CATALOG,
+  JOINT_KITS,
 } from './core/joints.js';
+import { needsEdgeResyncForJoint } from './core/jointRegistry.js';
 import { mountViewport3D } from './render/viewport3d.js';
 import { mountSidebar, mountFloatingHud } from './ui/controls.js';
 import { mountContextMenu } from './ui/contextMenu.js';
 import { mountEditor2D } from './ui/editor2d.js';
-import { validatePanelsAndBraces, getPanelSlotBlockers } from './core/panels.js';
+import {
+  validatePanelsAndBraces,
+  getPanelSlotBlockers,
+  calculatePanelCut,
+  resolveOverlayLayouts,
+  getMaxSlotThickness,
+} from './core/panels.js';
 import { mountPanelInspector } from './ui/panelInspector.js';
 import { mountRailInspector, mountRailLengthPrompt } from './ui/railInspector.js';
 import { mountBomPanel } from './ui/bomPanel.js';
+import { mountAdvancedSettings } from './ui/advancedSettings.js';
+import { mountJointSelectionWindow } from './ui/jointSelectionWindow.js';
+import { mountAccessoriesWindow } from './ui/accessoriesPanel.js';
+import {
+  setNodeAccessory,
+  applyAccessoryToAllFloorLegs,
+  listInstalledAccessories,
+  addRailAccessory,
+  removeRailAccessory,
+  clearAllRailAccessories,
+  listInstalledRailAccessories,
+  getAccessoryDef,
+} from './core/accessories.js';
 import { installCustomSelects } from './ui/customSelect.js';
+import { installWheelNumberInputs } from './ui/wheelNumberInput.js';
+import {
+  FURNITURE_TEMPLATES,
+  getFurnitureTemplate,
+  createTemplateTopology,
+} from './core/templates.js';
 
 installCustomSelects();
+installWheelNumberInputs();
 import { mountDragDeltaHud } from './ui/dragDeltaHud.js';
 
 const app = document.querySelector('#app') || document.body;
@@ -73,6 +121,7 @@ app.innerHTML = `
       <div id="view-tabs" class="view-tabs">
         <button type="button" class="view-tab active" data-view="3d">3D Studio</button>
         <button type="button" class="view-tab" data-view="2d">2D Builder</button>
+        <button type="button" class="view-tab studio-tab" data-view="studio">Studio Render</button>
       </div>
       <div id="object-bar" class="object-bar"></div>
       <button type="button" id="btn-open-bom" class="top-bom-btn" title="Open Workshop BOM &amp; Cut List (Ctrl+B)">
@@ -95,11 +144,47 @@ app.innerHTML = `
             </div>
           </div>
           <div id="floating-hud" class="floating-hud"></div>
+          <div id="studio-dock" class="studio-dock" hidden>
+            <div class="studio-dock-grp">
+              <span class="studio-dock-lbl">Aluminum</span>
+              <div class="studio-seg">
+                <button type="button" class="active" data-studio-finish="silver">Silver</button>
+                <button type="button" data-studio-finish="black">Matte Black</button>
+              </div>
+            </div>
+            <div class="studio-dock-grp">
+              <span class="studio-dock-lbl">Backdrop</span>
+              <div class="studio-seg">
+                <button type="button" class="active" data-studio-bg="paper">Paper</button>
+                <button type="button" data-studio-bg="white">White</button>
+                <button type="button" data-studio-bg="charcoal">Charcoal</button>
+              </div>
+            </div>
+            <div class="studio-dock-grp">
+              <span class="studio-dock-lbl">Light</span>
+              <input id="studio-exposure" class="studio-exp-slider" type="range" min="0.7" max="1.5" step="0.02" value="1.08" />
+              <span id="studio-exposure-val" class="studio-exp-val">1.08</span>
+            </div>
+            <label class="studio-chk">
+              <input type="checkbox" id="studio-braces" checked />
+              <span>Braces</span>
+            </label>
+            <span class="studio-dock-sep"></span>
+            <div class="studio-dock-grp">
+              <button type="button" class="studio-export-btn primary" data-studio-export="png2">PNG 2×</button>
+              <button type="button" class="studio-export-btn" data-studio-export="png4">PNG 4×</button>
+              <button type="button" class="studio-export-btn" data-studio-export="glb">Export .GLB</button>
+              <button type="button" class="studio-export-btn" data-studio-reset="1">Reset View</button>
+            </div>
+          </div>
         </div>
         <footer class="status-bar">
           <div id="pick-pill" class="status-cell status-msg">Right-click rail/node: Add/Delete Sheets &amp; Braces · Right-click cell: Merge &amp; Face Connections</div>
           <div id="obj-coords" class="status-cell status-coords">X 0 · Y 0 · Z 0</div>
           <div class="status-cell status-hint">Click: Select · Move: Drag X/Y/Z · Snap: Align Nodes · Dbl-Click: Clear</div>
+          <button type="button" id="btn-advanced-settings" class="status-cell status-adv-btn" aria-expanded="false" aria-controls="advanced-settings-panel" title="Advanced Settings">
+            <span class="status-adv-gear" aria-hidden="true">&#9881;</span><span>Advanced</span>
+          </button>
         </footer>
       </div>
       <div id="sidebar-resizer" class="sidebar-resizer" title="Drag to resize · Double-click to reset width"></div>
@@ -112,8 +197,15 @@ const pickPill = document.querySelector('#pick-pill');
 const objCoordsEl = document.querySelector('#obj-coords');
 const objectBar = document.querySelector('#object-bar');
 const topBomBtn = document.querySelector('#btn-open-bom');
+const studioColumnEl = document.querySelector('.studio-column');
+const advSettingsBtn = document.querySelector('#btn-advanced-settings');
 const editor2dLayer = document.querySelector('#editor2d-layer');
+const viewportWrapEl = document.querySelector('.viewport-wrap');
 const viewTabBtns = document.querySelectorAll('#view-tabs [data-view]');
+const studioDock = document.querySelector('#studio-dock');
+const studioExposureInput = document.querySelector('#studio-exposure');
+const studioExposureVal = document.querySelector('#studio-exposure-val');
+const studioBracesChk = document.querySelector('#studio-braces');
 const floatingWarnBanner = document.querySelector('#floating-warn-banner');
 const floatingWarnText = document.querySelector('#floating-warn-text');
 const floatingWarnFixBtn = document.querySelector('#floating-warn-fix');
@@ -193,16 +285,13 @@ function makeHudMovable(el) {
 }
 
 function createStarterTopology() {
-  const topo = createBoxTopology({ width: 600, depth: 400, height: 800, profile: 20 });
-  splitCell(topo, 'c0', 'x', 240 / 580, { mount: 'slot' });
-  splitCell(topo, 'c0_R', 'y', 500 / 780, { mount: 'flush' });
-  splitCell(topo, 'c0_L', 'y', 280 / 780, { mount: 'overlay' });
-  return topo;
+  return createTemplateTopology('mondrian_studio');
 }
 
 const initialObj = {
   id: 'obj_1',
   name: 'Frame 1',
+  templateId: 'mondrian_studio',
   offset: { x: 0, y: 0, z: 0 },
   topology: createStarterTopology(),
 };
@@ -214,11 +303,13 @@ const state = {
   activeObjectId: initialObj.id,
   moveMode: false,
   snapModeActive: false,
+  renderMode: 'cad', // 'cad' | 'studio'
   history: [],
   selectedCellId: 'c0_R_T',
   selectedPanelId: null,
+  selectedArm: null, // { panelId, armId }
   showSplitGuide: false,
-  preview: { axis: 'y', ratio: 0.5, mount: 'flush' },
+  preview: { axis: 'y', ratio: 0.5, mount: 'flush', flushMethod: 'insertion_holed' },
   snapMm: 10,
   slotDepth: 5,
   clearance: 1,
@@ -231,6 +322,7 @@ const state = {
 let dragSession = null;
 let moveSession = null;
 let railDragSession = null;
+let armDragSession = null;
 let quickMoveCtx = null; // Post-drag / click-arrow pinned numeric move session
 let clipboard = null; // { kind: 'rails', specs: [...] } | { kind: 'object', name, topology }
 let railLengthBuffer = '';
@@ -294,6 +386,7 @@ function snapshotScene() {
     objects: state.objects.map((o) => ({
       id: o.id,
       name: o.name,
+      templateId: o.templateId || null,
       offset: { ...o.offset },
       topology: cloneTopology(o.topology),
     })),
@@ -318,6 +411,7 @@ function runEdit(mutator) {
     pushHistory(snapshotScene());
 
     active.topology = draft;
+    active.templateId = null;
     if ('selectedCellId' in meta) state.selectedCellId = meta.selectedCellId;
     if ('selectedPanelId' in meta) state.selectedPanelId = meta.selectedPanelId;
     state.error = '';
@@ -372,10 +466,167 @@ function deleteSceneObject(objectId) {
   updatePickPill(`Deleted ${removed.name} (Undo available)`);
 }
 
+let isTemplateMenuOpen = false;
+const templateQuickMenu = document.createElement('div');
+templateQuickMenu.id = 'template-quick-menu';
+templateQuickMenu.className = 'tmpl-popover';
+templateQuickMenu.hidden = true;
+document.body.appendChild(templateQuickMenu);
+
+function closeTemplateMenu() {
+  if (!isTemplateMenuOpen) return;
+  isTemplateMenuOpen = false;
+  templateQuickMenu.hidden = true;
+  const trig = objectBar?.querySelector('#btn-open-templates');
+  if (trig) trig.classList.remove('active');
+}
+
+function openTemplateMenu(anchorBtn) {
+  const active = getActiveObject();
+  isTemplateMenuOpen = true;
+  templateQuickMenu.innerHTML = `
+    <div class="tmpl-pop-head">
+      <span>Starter Templates</span>
+      <span class="tmpl-pop-sub">Click to replace · <strong>+</strong> adds frame</span>
+    </div>
+    <div class="tmpl-pop-list">
+      ${FURNITURE_TEMPLATES.map((t) => {
+        const isAct = active?.templateId === t.id;
+        return `
+          <div class="tmpl-pop-item accent-${t.accent} ${isAct ? 'is-active' : ''}">
+            <button type="button" class="tmpl-pop-main" data-pop-tmpl="${t.id}">
+              <div class="tmpl-pop-row1">
+                <span class="tmpl-pop-name">${t.name}</span>
+                <span class="tmpl-pop-dims">${t.dims.replaceAll(' ', '')} · ${t.profile}${t.profile}</span>
+              </div>
+              <div class="tmpl-pop-desc">${t.summary}</div>
+            </button>
+            <button type="button" class="tmpl-pop-add" data-pop-tmpl-new="${t.id}" title="Add ${t.name} as a new frame in scene">+</button>
+          </div>`;
+      }).join('')}
+    </div>
+  `;
+  templateQuickMenu.hidden = false;
+  if (anchorBtn) {
+    anchorBtn.classList.add('active');
+    const r = anchorBtn.getBoundingClientRect();
+    const menuW = 316;
+    const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, r.left));
+    templateQuickMenu.style.left = `${Math.round(left)}px`;
+    templateQuickMenu.style.top = `${Math.round(r.bottom + 4)}px`;
+  }
+}
+
+for (const evt of ['pointerdown', 'mousedown', 'dblclick', 'wheel', 'keydown']) {
+  templateQuickMenu.addEventListener(evt, (e) => e.stopPropagation());
+}
+
+templateQuickMenu.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const repBtn = e.target.closest('[data-pop-tmpl]');
+  if (repBtn) {
+    const id = repBtn.dataset.popTmpl;
+    closeTemplateMenu();
+    applyFurnitureTemplate(id, { asNewFrame: false });
+    return;
+  }
+  const addBtn = e.target.closest('[data-pop-tmpl-new]');
+  if (addBtn) {
+    const id = addBtn.dataset.popTmplNew;
+    closeTemplateMenu();
+    applyFurnitureTemplate(id, { asNewFrame: true });
+  }
+});
+
+window.addEventListener('pointerdown', (e) => {
+  if (!isTemplateMenuOpen) return;
+  if (templateQuickMenu.contains(e.target)) return;
+  if (e.target.closest('#btn-open-templates')) return;
+  closeTemplateMenu();
+});
+
+function isAutoGeneratedFrameName(name) {
+  if (!name) return true;
+  if (/^Frame\s+\d+$/i.test(name)) return true;
+  return FURNITURE_TEMPLATES.some(
+    (t) => name === t.shortName || name === t.name || name.startsWith(`${t.shortName} `)
+  );
+}
+
+function applyFurnitureTemplate(templateId, { asNewFrame = false } = {}) {
+  const tmpl = getFurnitureTemplate(templateId);
+  if (!tmpl) return;
+
+  clearQuickMove();
+  contextMenu.close();
+  closeTemplateMenu();
+  viewport.cancelAddCellDraw(true);
+  viewport.cancelAddRailDraw(true);
+  viewport.cancelNodeSnap(true);
+  viewport.clearRailCutPreview();
+  railLenPrompt.hide();
+  isAddingRail = false;
+  railLengthBuffer = '';
+  state.snapModeActive = false;
+  state.selectedRailIds = [];
+  state.selectedPanelId = null;
+  state.selectedArm = null;
+  state.error = '';
+
+  const activeEnabledJoints = getEnabledJointTypes(getActiveTopology());
+  const nextTopo = createTemplateTopology(tmpl.id);
+  setProjectEnabledJointTypes(nextTopo, activeEnabledJoints);
+  pushHistory(snapshotScene());
+
+  if (asNewFrame) {
+    let maxRight = 0;
+    for (const o of state.objects) {
+      maxRight = Math.max(maxRight, o.offset.x + o.topology.bounds.width);
+    }
+    const num = state.nextObjNum++;
+    const newObj = {
+      id: `obj_${num}`,
+      name: `${tmpl.shortName} ${num}`,
+      templateId: tmpl.id,
+      offset: { x: Math.round((maxRight + 120) / 10) * 10, y: 0, z: 0 },
+      topology: nextTopo,
+    };
+    state.objects.push(newObj);
+    state.activeObjectId = newObj.id;
+    state.selectedCellId = nextTopo.cells[0]?.id || null;
+    state.moveMode = true;
+
+    if (!editor2dLayer.hidden) setViewMode('3d');
+    viewport.setSelectedRails([]);
+    syncAll();
+    viewport.resetCamera();
+    updatePickPill(`Added template "${tmpl.name}" (${tmpl.dims} mm) — drag X/Y/Z arrows to position`);
+    return;
+  }
+
+  const active = getActiveObject();
+  active.topology = nextTopo;
+  active.templateId = tmpl.id;
+  if (isAutoGeneratedFrameName(active.name)) {
+    active.name = state.objects.length > 1 ? `${tmpl.shortName}` : tmpl.shortName;
+  }
+  state.selectedCellId = nextTopo.cells[0]?.id || null;
+
+  if (!editor2dLayer.hidden) setViewMode('3d');
+  viewport.setSelectedRails([]);
+  syncAll();
+  viewport.resetCamera();
+  updatePickPill(`Loaded template "${tmpl.name}" (${tmpl.dims} mm · ${tmpl.profile}${tmpl.profile}) — Ctrl+Z to undo`);
+}
+
 function renderObjectBar() {
   const active = getActiveObject();
   const multi = state.objects.length > 1;
   const pos = active.offset;
+  const jointCounts = countEnabledJointTypes(active.topology?.enabledJointTypes);
+  const accCount =
+    listInstalledAccessories(active.topology).length +
+    listInstalledRailAccessories(active.topology).length;
 
   objectBar.innerHTML = `
     <div class="obj-frames-group">
@@ -388,6 +639,15 @@ function renderObjectBar() {
           </button>`
         )
         .join('')}
+      <button type="button" id="btn-open-templates" class="obj-tool-btn tmpl-btn ${isTemplateMenuOpen ? 'active' : ''}" title="Load a starter furniture template (Desk, Bench, Stool, Cabinets)">
+        Templates &#9662;
+      </button>
+      <button type="button" id="btn-open-joints-db" class="obj-tool-btn joints-pill-btn" title="Configure Project Joints & Slot Gaskets">
+        Joints: ${jointCounts.enabled}/${jointCounts.total}
+      </button>
+      <button type="button" id="btn-open-accessories" class="obj-tool-btn acc-pill-btn" title="Drag & drop Feet and Locking Caster Wheels onto floor legs">
+        Accessories${accCount > 0 ? `: ${accCount}` : ''}
+      </button>
     </div>
     <div class="obj-tools-group">
       <button type="button" id="studio-undo-btn" class="obj-tool-btn" ${state.history.length === 0 ? 'disabled' : ''} title="Undo last edit (Ctrl+Z)">
@@ -413,6 +673,28 @@ topBomBtn?.addEventListener('click', () => {
 });
 
 objectBar.addEventListener('click', (e) => {
+  const tmplTrig = e.target.closest('#btn-open-templates');
+  if (tmplTrig) {
+    e.stopPropagation();
+    contextMenu.close();
+    if (isTemplateMenuOpen) closeTemplateMenu();
+    else openTemplateMenu(tmplTrig);
+    return;
+  }
+  if (e.target.closest('#btn-open-joints-db')) {
+    e.stopPropagation();
+    contextMenu.close();
+    closeTemplateMenu();
+    jointSelectionWin.toggle();
+    return;
+  }
+  if (e.target.closest('#btn-open-accessories')) {
+    e.stopPropagation();
+    contextMenu.close();
+    closeTemplateMenu();
+    accessoriesWin.toggle();
+    return;
+  }
   if (e.target.closest('#studio-undo-btn')) {
     doUndo();
     return;
@@ -606,21 +888,51 @@ function pasteFromClipboard() {
   }
 }
 
+function buildPanelCtxPayload(panelId) {
+  const topo = getActiveTopology();
+  const panel = topo?.panels?.find((p) => p.id === panelId && p.enabled !== false);
+  if (!panel) return null;
+  const overlayLayouts = resolveOverlayLayouts(topo);
+  const cut = calculatePanelCut(panel, topo, {
+    slotDepth: state.slotDepth,
+    clearance: state.clearance,
+    overlayLayout: overlayLayouts.get(panel.id),
+  });
+  const maxSlot = getMaxSlotThickness(topo.profile);
+  const thickBlocksSlot = cut.thickness > maxSlot + 0.01;
+  const slotBlockedReason = state.validation?.slotBlockedById?.get(panel.id) || '';
+  const slotDisabled = thickBlocksSlot || Boolean(slotBlockedReason);
+  const slotReason = thickBlocksSlot ? `max ${maxSlot} mm` : slotBlockedReason;
+  return {
+    panel,
+    cut,
+    flushMethod: panel.flushMethod || 'insertion_holed',
+    slotDisabled,
+    slotReason,
+    overlayAllowed: canPanelUseOverlay(topo, panel.id),
+    mergeables: getMergeableOverlayPanels(topo, panel.id),
+    historyCount: state.history.length,
+  };
+}
+
 const contextMenu = mountContextMenu({
   onHoverFace(info) {
     if (!info) viewport.highlightCellFace(null);
     else viewport.highlightCellFace(getActiveTopology(), info.cellId, info.faceKey, info.mode);
   },
-  onAddOpening(opening, mount, materialId) {
+  onAddOpening(opening, mount, materialId, flushMethod = null) {
     viewport.highlightOpening(null);
     viewport.clearRailCutPreview();
     if (materialId) state.defaultMaterialId = materialId;
+    if (flushMethod) state.preview.flushMethod = flushMethod;
     const ok = runEdit((draft) => {
       const { panelId } = addOpeningPanel(draft, opening, {
         mount,
         materialId: materialId || state.defaultMaterialId,
+        flushMethod: mount === 'flush' ? (flushMethod || state.preview.flushMethod || 'insertion_holed') : null,
       });
       state.selectedRailIds = [];
+      state.selectedArm = null;
       return { selectedPanelId: panelId };
     });
     if (ok) {
@@ -651,6 +963,12 @@ const contextMenu = mountContextMenu({
       updatePickPill(`Merged into Cell ${merged?.label || ''}`);
     }
   },
+  onPreviewSplitCell(cellId, patch) {
+    return sharedActions.onPreviewChange(patch, cellId);
+  },
+  onSplitCell(cellId, opts) {
+    sharedActions.onSplit(cellId, opts);
+  },
   onHoverCell(targetCellId) {
     viewport.highlightCell(targetCellId ? getActiveTopology() : null, targetCellId);
   },
@@ -678,16 +996,63 @@ const contextMenu = mountContextMenu({
     viewport.highlightRail(railSpec, mode);
   },
   onSetJointType(nodeId, type) {
+    const beforeTopo = getActiveTopology();
+    const beforeNode = beforeTopo.nodes.find((n) => n.id === nodeId);
+    const beforeInfo = getNodeConnectionPairs(beforeTopo, nodeId);
+    const needsEdgeResync =
+      needsEdgeResyncForJoint(type) || needsEdgeResyncForJoint(beforeInfo.nodeJointType);
+
     runEdit((draft) => {
       setJointConnectionType(draft, nodeId, type);
+      if (needsEdgeResync) {
+        resyncTopologyEdges(draft);
+      }
     });
-    return getNodeConnectionPairs(getActiveTopology(), nodeId);
+
+    const afterTopo = getActiveTopology();
+    const afterNode =
+      afterTopo.nodes.find((n) => n.id === nodeId) ||
+      (beforeNode
+        ? afterTopo.nodes.find(
+            (n) => Math.hypot(n.x - beforeNode.x, n.y - beforeNode.y, n.z - beforeNode.z) < 0.05
+          )
+        : null);
+    if (!afterNode) return null;
+    const pairInfo = getNodeConnectionPairs(afterTopo, afterNode.id);
+    return {
+      ...pairInfo,
+      node: afterNode,
+      edges: getNodeConnectedEdges(afterTopo, afterNode.id),
+    };
   },
   onSetPairJointType(nodeId, targetPairKey, type) {
+    const beforeTopo = getActiveTopology();
+    const beforeNode = beforeTopo.nodes.find((n) => n.id === nodeId);
+    const beforeInfo = getNodeConnectionPairs(beforeTopo, nodeId);
+    const needsEdgeResync =
+      needsEdgeResyncForJoint(type) || needsEdgeResyncForJoint(beforeInfo.nodeJointType);
+
     runEdit((draft) => {
       setNodePairConnectionType(draft, nodeId, targetPairKey, type);
+      if (needsEdgeResync) {
+        resyncTopologyEdges(draft);
+      }
     });
-    return getNodeConnectionPairs(getActiveTopology(), nodeId);
+
+    const afterTopo = getActiveTopology();
+    const afterNode =
+      afterTopo.nodes.find((n) => n.id === nodeId) ||
+      (beforeNode
+        ? afterTopo.nodes.find(
+            (n) => Math.hypot(n.x - beforeNode.x, n.y - beforeNode.y, n.z - beforeNode.z) < 0.05
+          )
+        : null);
+    if (!afterNode) return null;
+    const pairInfo = getNodeConnectionPairs(afterTopo, afterNode.id);
+    return {
+      ...pairInfo,
+      node: afterNode,
+    };
   },
   onSetNodeRailPriority(nodeId, axis) {
     let refreshedNodeId = nodeId;
@@ -736,10 +1101,54 @@ const contextMenu = mountContextMenu({
   onClearSelection() {
     state.selectedRailIds = [];
     state.selectedPanelId = null;
+    state.selectedArm = null;
     state.selectedCellId = null;
     viewport.setSelectedRails([]);
     syncAll();
     updatePickPill('Unselected all');
+  },
+  onSetPanelMaterial(panelId, patch) {
+    let switched = false;
+    if (patch?.materialId) state.defaultMaterialId = patch.materialId;
+    const ok = runEdit((draft) => {
+      const res = setPanelMaterial(draft, panelId, patch);
+      switched = res.autoSwitchedMount;
+    });
+    if (ok && switched) {
+      updatePickPill('Thickness exceeded T-slot limit — automatically switched panel to Flush');
+    }
+    return buildPanelCtxPayload(panelId);
+  },
+  onSetPanelMount(panelId, mount) {
+    state.selectedArm = null;
+    runEdit((draft) => {
+      if (mount === 'slot') {
+        const panel = draft.panels.find((p) => p.id === panelId);
+        const jv = validateStructureAndJoints(draft);
+        const slotCheck = getPanelSlotBlockers(draft, panel, jv);
+        if (!slotCheck.allowed) throw new Error(slotCheck.reason);
+      }
+      setPanelMount(draft, panelId, mount);
+    });
+    return buildPanelCtxPayload(panelId);
+  },
+  onSetPanelFlushMethod(panelId, method) {
+    state.selectedArm = null;
+    state.preview.flushMethod = method;
+    runEdit((draft) => setPanelFlushMethod(draft, panelId, method));
+    return buildPanelCtxPayload(panelId);
+  },
+  onMergeOverlay(panelId, otherId) {
+    runEdit((draft) => mergeOverlayPanels(draft, panelId, otherId));
+  },
+  onDeletePanel(panelId) {
+    state.selectedArm = null;
+    runEdit((draft) => {
+      removePanel(draft, panelId);
+    });
+    state.selectedPanelId = null;
+    syncAll();
+    updatePickPill('Deleted sheet');
   },
   onSelectFullRailLine(edgeId) {
     state.selectedCellId = null;
@@ -749,6 +1158,22 @@ const contextMenu = mountContextMenu({
     viewport.updateGuide(getActiveTopology(), null, state.preview, null);
     syncUIOnly();
     updatePickPill(`Selected FULL rail run (${state.selectedRailIds.length} segments)`);
+  },
+  onSetRailsCapOthers(edgeIds, { reset = false } = {}) {
+    let res = null;
+    const ok = runEdit((draft) => {
+      res = setRailsCapOthers(draft, edgeIds, { reset });
+    });
+    if (ok && res) {
+      state.selectedRailIds = res.matchedEdgeIds;
+      viewport.setSelectedRails(state.selectedRailIds);
+      syncUIOnly();
+      updatePickPill(
+        reset
+          ? 'Reset rail cap priority to global XYZ setting'
+          : `Set rail to cap others across ${res.updatedNodes || edgeIds.length} joint(s) (Ctrl+Z to undo)`
+      );
+    }
   },
   onTrimRail(edgeId, newLength, keepSide) {
     const ok = runEdit((draft) => {
@@ -804,40 +1229,76 @@ floatingWarnFixBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   const brokenIds = [...(state.validation?.unconnectedJointIds || [])];
   const clashes = state.validation?.bracePanelCollisions || [];
-  if (brokenIds.length === 0 && clashes.length === 0) return;
+  const flushIssuesMap = state.validation?.flushIssuesByPanelId;
+  const hasFlushIssues = Boolean(flushIssuesMap && flushIssuesMap.size > 0);
+  if (brokenIds.length === 0 && clashes.length === 0 && !hasFlushIssues) return;
   contextMenu.close();
 
   let switchedCorners = 0;
   let switchedPanels = 0;
+  let fixedFlushSupports = 0;
 
   const ok = runEdit((draft) => {
+    // 1. Reconnect any completely disconnected nodes first
     for (const nodeId of brokenIds) {
       setJointConnectionType(draft, nodeId, 'default');
     }
 
+    // 2. Resolve brace-panel collisions without stripping insertion holes from Flush sheets
     const flushedPanels = new Set();
     for (const c of clashes) {
-      if (c.kind === 'insertion_slot_panel') {
-        if (!flushedPanels.has(c.panelId)) {
-          const panel = draft.panels.find((p) => p.id === c.panelId);
-          if (panel && panel.mount !== 'flush') {
-            setPanelMount(draft, c.panelId, 'flush');
-            flushedPanels.add(c.panelId);
-            switchedPanels += 1;
-          }
+      const panel = draft.panels.find((p) => p.id === c.panelId && p.enabled !== false);
+      if (!panel) continue;
+
+      if (c.kind === 'outer_brace_overlay') {
+        setNodePairConnectionType(draft, c.nodeId, c.pairKey, 'inner_brace');
+        switchedCorners += 1;
+        continue;
+      }
+
+      if (panel.mount === 'slot') {
+        if (!flushedPanels.has(panel.id)) {
+          setPanelMount(draft, panel.id, 'flush', { flushMethod: 'insertion_holed' });
+          flushedPanels.add(panel.id);
+          switchedPanels += 1;
         }
         continue;
       }
 
-      setNodePairConnectionType(draft, c.nodeId, c.pairKey, 'insertion');
+      // Panel is Flush: convert colliding inner_brace to insertion_holed so it both clears & supports the sheet
+      const targetBrace =
+        panel.mount === 'flush' && (panel.flushMethod || 'insertion_holed') === 'insertion_holed'
+          ? 'insertion_holed'
+          : 'insertion';
+      setNodePairConnectionType(draft, c.nodeId, c.pairKey, targetBrace);
       switchedCorners += 1;
+    }
 
-      if (c.kind === 'inner_brace_panel' && !flushedPanels.has(c.panelId)) {
-        const panel = draft.panels.find((p) => p.id === c.panelId);
-        if (panel && panel.mount === 'slot') {
-          setPanelMount(draft, c.panelId, 'flush');
-          flushedPanels.add(c.panelId);
-          switchedPanels += 1;
+    // 3. Re-check and auto-fix any remaining Flush support / vertical-screwless issues
+    const jvAfter = validateStructureAndJoints(draft);
+    const pvAfter = validatePanelsAndBraces(draft, jvAfter, { clearance: state.clearance });
+    for (const [panelId, issues] of pvAfter.flushIssuesByPanelId.entries()) {
+      const panel = draft.panels.find((p) => p.id === panelId && p.enabled !== false);
+      if (!panel || panel.mount !== 'flush') continue;
+
+      if (issues.some((iss) => iss.kind === 'vertical_screwless')) {
+        setPanelFlushMethod(draft, panelId, 'arm_screwed');
+        fixedFlushSupports += 1;
+      }
+
+      const missingIssue = issues.find((iss) => iss.kind === 'unsupported_side');
+      const cornerIssue = issues.find((iss) => iss.kind === 'incomplete_corners');
+      const method = panel.flushMethod || 'insertion_holed';
+
+      if (missingIssue || cornerIssue) {
+        if (method === 'arm_screwed' || method === 'arm_screwless') {
+          for (const side of missingIssue?.missingSides || []) {
+            addFlushArm(draft, panelId, side);
+            fixedFlushSupports += 1;
+          }
+        } else {
+          setPanelFlushMethod(draft, panelId, 'insertion_holed');
+          fixedFlushSupports += 1;
         }
       }
     }
@@ -846,8 +1307,9 @@ floatingWarnFixBtn.addEventListener('click', (e) => {
   if (ok) {
     const notes = [];
     if (brokenIds.length > 0) notes.push(`repaired ${brokenIds.length} node(s)`);
-    if (switchedCorners > 0) notes.push(`switched ${switchedCorners} corner(s) to Insertion`);
+    if (switchedCorners > 0) notes.push(`resolved ${switchedCorners} corner brace(s)`);
     if (switchedPanels > 0) notes.push(`switched ${switchedPanels} Slot panel(s) to Flush`);
+    if (fixedFlushSupports > 0) notes.push(`fixed ${fixedFlushSupports} flush support(s)`);
     updatePickPill(`Auto-fixed: ${notes.join(', ')} (Undo available)`);
   }
 });
@@ -863,6 +1325,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     contextMenu.close();
     state.selectedCellId = null;
     state.selectedPanelId = null;
+    state.selectedArm = null;
     if (isShift) {
       // Shift+Click: toggle rail in multi-selection
       if (state.selectedRailIds.includes(edgeId)) {
@@ -884,7 +1347,79 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
   },
 
   onPickPanel(panelId) {
+    state.selectedArm = null;
     sharedActions.onSelectPanel(panelId);
+  },
+
+  onPickArm(panelId, armId) {
+    clearQuickMove();
+    contextMenu.close();
+    state.selectedRailIds = [];
+    state.selectedCellId = null;
+    state.selectedPanelId = panelId;
+    state.selectedArm = { panelId, armId };
+    viewport.setSelectedRails([]);
+    syncAll();
+    updatePickPill('Selected Flush Support Arm — drag arrow to slide along rail, or press Del to remove');
+  },
+
+  onDragArmStart({ panelId, armId, axis, clientX, clientY }) {
+    clearQuickMove();
+    contextMenu.close();
+    armDragSession = {
+      baseSnapshot: snapshotScene(),
+      baseTopology: cloneTopology(getActiveTopology()),
+      panelId,
+      armId,
+      axis,
+      lastDelta: 0,
+      changed: false,
+    };
+    dragDeltaHud.show({
+      title: `Move Support Arm · ${axis.toUpperCase()}`,
+      deltaMm: 0,
+      typedText: '',
+      hint: 'Drag along rail · Release to place',
+      clientX,
+      clientY,
+    });
+  },
+
+  onDragArm({ panelId, armId, axis, delta, clientX, clientY }) {
+    if (!armDragSession) return;
+    const step = state.snapMm > 0 ? state.snapMm : 1;
+    const snapped = Math.round(delta / step) * step;
+    dragDeltaHud.show({
+      title: `Move Support Arm · ${axis.toUpperCase()}`,
+      deltaMm: snapped,
+      typedText: '',
+      hint: 'Drag along rail · Release to place',
+      clientX,
+      clientY,
+    });
+    if (Math.abs(snapped - armDragSession.lastDelta) < 0.01) return;
+    const draft = cloneTopology(armDragSession.baseTopology);
+    try {
+      moveFlushArm(draft, panelId, armId, { deltaMm: snapped, snapMm: state.snapMm });
+      armDragSession.lastDelta = snapped;
+      armDragSession.changed = true;
+      getActiveObject().topology = draft;
+      syncAll();
+    } catch {
+      // ignore out-of-range
+    }
+  },
+
+  onDragArmEnd() {
+    if (!armDragSession) return;
+    const sess = armDragSession;
+    armDragSession = null;
+    dragDeltaHud.hide();
+    if (sess.changed && Math.abs(sess.lastDelta) >= 0.01) {
+      pushHistory(sess.baseSnapshot);
+      updatePickPill(`Moved support arm ${sess.lastDelta > 0 ? '+' : ''}${sess.lastDelta} mm along ${sess.axis.toUpperCase()}`);
+    }
+    syncAll();
   },
   onSelectRailsBox(edgeIds) {
     contextMenu.close();
@@ -898,6 +1433,21 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     updatePickPill(
       `Selected ${state.selectedRailIds.length} rail(s) — Ctrl+C to copy, double-click background to clear`
     );
+  },
+
+  onRightClickPanel(panelId, x, y) {
+    clearQuickMove();
+    const payload = buildPanelCtxPayload(panelId);
+    if (!payload) return;
+    state.selectedPanelId = panelId;
+    state.selectedCellId = null;
+    state.selectedRailIds = [];
+    state.selectedArm = null;
+    viewport.setSelectedRails([]);
+    viewport.updateGuide(getActiveTopology(), null, state.preview, null);
+    syncAll();
+    updatePickPill(`${getActiveObject().name} · Panel ${payload.panel.label || payload.panel.id}`);
+    contextMenu.openPanel({ ...payload, x, y });
   },
 
   onRightClickRail(edgeId, x, y) {
@@ -925,6 +1475,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       axis: edge.axis,
       lengthMm: edge.cutLength ?? Math.round(fallbackLen),
       openings: findFramedOpeningsForRails(topology, state.selectedRailIds),
+      capStatus: getRailCapStatus(topology, state.selectedRailIds),
       defaultMount: state.preview.mount,
       defaultMaterialId: state.defaultMaterialId,
       canPaste: Boolean(clipboard),
@@ -939,6 +1490,7 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     contextMenu.close();
     state.selectedRailIds = [];
     state.selectedPanelId = null;
+    state.selectedArm = null;
     state.selectedCellId = null;
     viewport.setSelectedRails([]);
     syncAll();
@@ -1096,6 +1648,8 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     clearQuickMove();
     contextMenu.close();
     viewport.clearRailCutPreview();
+    const hadArm = Boolean(state.selectedArm);
+    state.selectedArm = null;
     state.selectedRailIds = [];
     viewport.setSelectedRails([]);
     state.error = '';
@@ -1114,8 +1668,12 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       const extra = total > 1 ? ` (${index + 1}/${total} — click again to cycle)` : '';
       updatePickPill(`${getActiveObject().name} · Panel ${panel?.label || target.id}${extra}`);
     }
-    viewport.updateGuide(topo, state.selectedCellId, state.preview, state.selectedPanelId);
-    syncUIOnly();
+    if (hadArm) {
+      syncAll();
+    } else {
+      viewport.updateGuide(topo, state.selectedCellId, state.preview, state.selectedPanelId);
+      syncUIOnly();
+    }
   },
 
   onContextMenu({ cellId, x, y }) {
@@ -1136,6 +1694,9 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     contextMenu.open({
       cellId,
       cellLabel: cell.label || cellId,
+      cellBounds: cell.bounds,
+      profile: topo.profile,
+      preview: { ...state.preview },
       faceJoints: getCellFaceJointSummaries(topo, cellId),
       mergeNeighbors: getMergeableNeighbors(topo, cellId),
       restorableRails: getRestorableRails(topo),
@@ -1158,6 +1719,40 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
     });
   },
 
+  onPickNode({ nodeId, x, y }) {
+    clearQuickMove();
+    state.selectedCellId = null;
+    state.selectedPanelId = null;
+    state.selectedArm = null;
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
+    syncAll();
+    const topo = getActiveTopology();
+    const node = topo.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const edges = getNodeConnectedEdges(topo, nodeId);
+    const pairInfo = getNodeConnectionPairs(topo, nodeId);
+    updatePickPill(`${getActiveObject().name} · Node ${node.id}`);
+    contextMenu.openNode({
+      node,
+      edges,
+      pairs: pairInfo.pairs,
+      groupType: pairInfo.groupType,
+      joinShape: pairInfo.shape,
+      railPriority: getNodeRailPriority(topo, nodeId),
+      restorableRails: getRestorableRails(topo, nodeId),
+      openings: findFramedOpeningsForNode(topo, nodeId),
+      defaultMount: state.preview.mount,
+      defaultMaterialId: state.defaultMaterialId,
+      enabledJointTypes: getEnabledJointTypes(topo),
+      canCornerInsertion: pairInfo.canCornerInsertion,
+      canLBlock: pairInfo.canLBlock,
+      canCornerBlock: pairInfo.canCornerBlock,
+      x: x + 14,
+      y: y + 14,
+    });
+  },
+
   onNodeContextMenu({ nodeId, x, y }) {
     clearQuickMove();
     const topo = getActiveTopology();
@@ -1177,6 +1772,10 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       openings: findFramedOpeningsForNode(topo, nodeId),
       defaultMount: state.preview.mount,
       defaultMaterialId: state.defaultMaterialId,
+      enabledJointTypes: getEnabledJointTypes(topo),
+      canCornerInsertion: pairInfo.canCornerInsertion,
+      canLBlock: pairInfo.canLBlock,
+      canCornerBlock: pairInfo.canCornerBlock,
       x,
       y,
     });
@@ -1480,23 +2079,116 @@ const editor2d = mountEditor2D(editor2dLayer, {
 
 function setViewMode(mode) {
   const is2d = mode === '2d';
+  const isStudio = mode === 'studio';
+
   contextMenu.close();
+  clearQuickMove();
   viewport.cancelAddCellDraw(true);
   viewport.cancelAddRailDraw(true);
   viewport.cancelNodeSnap(true);
   state.snapModeActive = false;
 
+  const nextRenderMode = isStudio ? 'studio' : 'cad';
+  if (state.renderMode !== nextRenderMode) {
+    state.renderMode = nextRenderMode;
+    viewport.setRenderMode(state.renderMode);
+    viewportWrapEl?.classList.toggle('is-studio-mode', isStudio);
+    if (studioDock) studioDock.hidden = !isStudio;
+  }
+
   editor2dLayer.hidden = !is2d;
   viewTabBtns.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === mode);
   });
-  if (is2d) editor2d.open();
-  else renderObjectBar();
+
+  if (is2d) {
+    editor2d.open();
+  } else {
+    renderObjectBar();
+    updatePickPill(
+      isStudio
+        ? 'Studio Render Mode — orbit/zoom freely, switch finishes & export PNG/GLB (switch back to 3D Studio to modify)'
+        : '3D Studio — Right-click rail/node: Sheets & Braces · Ctrl+B: BOM'
+    );
+  }
 }
 
 viewTabBtns.forEach((btn) => {
   btn.addEventListener('click', () => setViewMode(btn.dataset.view));
 });
+
+if (studioDock) {
+  for (const evt of ['pointerdown', 'mousedown', 'dblclick', 'wheel', 'keydown']) {
+    studioDock.addEventListener(evt, (e) => e.stopPropagation());
+  }
+
+  studioDock.addEventListener('click', async (e) => {
+    e.stopPropagation();
+
+    const finBtn = e.target.closest('[data-studio-finish]');
+    if (finBtn) {
+      const finish = finBtn.dataset.studioFinish;
+      studioDock.querySelectorAll('[data-studio-finish]').forEach((b) =>
+        b.classList.toggle('active', b === finBtn)
+      );
+      viewport.updateStudioSettings({ aluminumFinish: finish });
+      return;
+    }
+
+    const bgBtn = e.target.closest('[data-studio-bg]');
+    if (bgBtn) {
+      const backdrop = bgBtn.dataset.studioBg;
+      studioDock.querySelectorAll('[data-studio-bg]').forEach((b) =>
+        b.classList.toggle('active', b === bgBtn)
+      );
+      viewport.updateStudioSettings({ backdrop });
+      return;
+    }
+
+    const expBtn = e.target.closest('[data-studio-export]');
+    if (expBtn) {
+      const kind = expBtn.dataset.studioExport;
+      const frameSlug = (getActiveObject()?.name || 'frame').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      if (kind === 'png2') {
+        viewport.exportStudioPNG({ scale: 2, filename: `pietmondrian-${frameSlug}-2x.png` });
+        updatePickPill('Exported 2× Studio Render PNG');
+      } else if (kind === 'png4') {
+        viewport.exportStudioPNG({ scale: 4, filename: `pietmondrian-${frameSlug}-4x.png` });
+        updatePickPill('Exported 4× Studio Render PNG');
+      } else if (kind === 'glb') {
+        expBtn.disabled = true;
+        const origText = expBtn.textContent;
+        expBtn.textContent = 'Exporting…';
+        try {
+          await viewport.exportStudioGLB({ filename: `pietmondrian-${frameSlug}.glb` });
+          updatePickPill('Exported binary 3D model (.glb)');
+        } catch (err) {
+          updatePickPill(`GLB export failed: ${err?.message || err}`);
+        } finally {
+          expBtn.disabled = false;
+          expBtn.textContent = origText;
+        }
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-studio-reset]')) {
+      viewport.resetCamera();
+    }
+  });
+
+  studioExposureInput?.addEventListener('input', () => {
+    const val = Number(studioExposureInput.value);
+    if (Number.isFinite(val)) {
+      if (studioExposureVal) studioExposureVal.textContent = val.toFixed(2);
+      viewport.updateStudioSettings({ exposure: val });
+    }
+  });
+
+  studioBracesChk?.addEventListener('change', () => {
+    viewport.updateStudioSettings({ showBraces: studioBracesChk.checked });
+  });
+}
 
 const sharedActions = {
   onResizeCell(axis, clearMm, cellId = state.selectedCellId) {
@@ -1523,16 +2215,99 @@ const sharedActions = {
 
   onMerge(targetCellId, sourceCellId = state.selectedCellId) {
     if (!sourceCellId) return;
+    viewport.highlightCell(null);
     runEdit((draft) => {
       const { mergedCell } = mergeCells(draft, sourceCellId, targetCellId);
       return { selectedCellId: mergedCell.id, selectedPanelId: null };
     });
   },
 
+  onHoverMergeCell(targetCellId) {
+    viewport.highlightCell(targetCellId ? getActiveTopology() : null, targetCellId);
+  },
+
+  onMergeOverlay(panelIdA, panelIdB) {
+    const ok = runEdit((draft) => {
+      const { mergedPanel } = mergeOverlayPanels(draft, panelIdA, panelIdB);
+      return { selectedPanelId: mergedPanel.id };
+    });
+    if (ok) updatePickPill('Merged adjacent coplanar overlay sheets into 1 sheet');
+  },
+
+  onSetLegClearance(targetClearanceMm) {
+    let result = null;
+    const hadRailsSelected = state.selectedRailIds.length > 0;
+    const ok = runEdit((draft) => {
+      result = setFloorLegClearance(draft, targetClearanceMm);
+    });
+    if (ok && result) {
+      if (hadRailsSelected) {
+        const nextLegs = getFloorLegInfo(getActiveTopology()).columnLegEdgeIds;
+        state.selectedRailIds = nextLegs;
+        viewport.setSelectedRails(nextLegs);
+        syncUIOnly();
+      }
+      const msg =
+        result.legClearanceMm > 0
+          ? `Set all floor legs to ${result.legClearanceMm} mm clearance${result.healedCount > 0 ? ` (leveled ${result.healedCount} uneven leg)` : ''}`
+          : 'Dropped frame flat onto floor base (0 mm leg clearance)';
+      updatePickPill(msg);
+    }
+  },
+
   onCloseCellHud() {
     state.selectedCellId = null;
     viewport.updateGuide(getActiveTopology(), null, state.preview, state.selectedPanelId);
     syncUIOnly();
+  },
+
+  onPreviewChange(patch, cellId = state.selectedCellId) {
+    const topo = getActiveTopology();
+    const targetCellId = cellId || state.selectedCellId;
+    const nextAxis = patch.axis ?? state.preview.axis;
+    const nextMount = patch.mount ?? state.preview.mount;
+    const nextRatio = patch.ratio ?? state.preview.ratio;
+    const nextFlushMethod = patch.flushMethod ?? state.preview.flushMethod ?? 'insertion_holed';
+
+    let finalRatio = nextRatio;
+    if (patch.applySnap || patch.axis) {
+      const targetCell = topo?.cells.find((c) => c.id === targetCellId);
+      if (targetCell) {
+        finalRatio = snapSplitRatio(targetCell, nextAxis, nextRatio, topo.profile, state.snapMm);
+      }
+    }
+
+    state.preview = { axis: nextAxis, mount: nextMount, ratio: finalRatio, flushMethod: nextFlushMethod };
+    if (patch.showGuide) {
+      setSplitGuideVisible(true);
+    }
+
+    state.error = '';
+    viewport.updateGuide(topo, targetCellId, state.preview, state.selectedPanelId);
+    sidebar.updatePreviewReadout(topo, targetCellId, state.preview, state.showSplitGuide);
+    floatingHud.update({
+      ...getViewState(),
+      getMergeNeighbors: (cid) => getMergeableNeighbors(topo, cid),
+    });
+    return { ...state.preview };
+  },
+
+  onSplit(cellId = state.selectedCellId, overrideOpts = null) {
+    const targetCellId = cellId || state.selectedCellId;
+    if (!targetCellId) return;
+    const axis = overrideOpts?.axis ?? state.preview.axis;
+    const ratio = overrideOpts?.ratio ?? state.preview.ratio;
+    const mount = overrideOpts?.mount ?? state.preview.mount;
+    const flushMethod = overrideOpts?.flushMethod ?? state.preview.flushMethod;
+    runEdit((draft) => {
+      const res = splitCell(draft, targetCellId, axis, ratio, {
+        mount,
+        flushMethod,
+      });
+      state.preview.ratio = 0.5;
+      state.selectedArm = null;
+      return { selectedCellId: res.cells[0].id, selectedPanelId: null };
+    });
   },
 
   onSelectPanel(panelId) {
@@ -1556,6 +2331,7 @@ const sharedActions = {
   },
 
   onPanelMountChange(panelId, mount) {
+    state.selectedArm = null;
     runEdit((draft) => {
       if (mount === 'slot') {
         const panel = draft.panels.find((p) => p.id === panelId);
@@ -1567,6 +2343,30 @@ const sharedActions = {
       }
       setPanelMount(draft, panelId, mount);
     });
+  },
+
+  onPanelFlushMethodChange(panelId, method) {
+    state.selectedArm = null;
+    let converted = 0;
+    const ok = runEdit((draft) => {
+      const res = setPanelFlushMethod(draft, panelId, method);
+      converted = res.convertedCorners || 0;
+    });
+    if (ok) {
+      if (method === 'insertion_holed') {
+        updatePickPill(
+          converted > 0
+            ? `Flush Insertion w/ Hole applied — converted ${converted} corner brace(s)`
+            : 'Flush Insertion w/ Hole applied'
+        );
+      } else {
+        updatePickPill(
+          method === 'arm_screwed'
+            ? 'Added 4 movable Support Arms (Screw Hole) — click any white dot to move or delete'
+            : 'Added 4 movable Support Arms (Screwless) — click any white dot to move or delete'
+        );
+      }
+    }
   },
 
   onPanelMaterialChange(panelId, patch) {
@@ -1581,7 +2381,7 @@ const sharedActions = {
     }
   },
 
-  onBatchUpdatePanels(panelIds, { mount = null, family = null, thickness = null } = {}) {
+  onBatchUpdatePanels(panelIds, { mount = null, family = null, thickness = null, colorHex = undefined } = {}) {
     if (!panelIds?.length) return;
     let updatedCount = 0;
     let autoFlushed = 0;
@@ -1595,8 +2395,8 @@ const sharedActions = {
         if (!panel) continue;
         let touched = false;
 
-        // 1. Apply material family and/or thickness
-        if (family || thickness !== null) {
+        // 1. Apply material family, thickness, and/or acrylic color
+        if (family || thickness !== null || colorHex !== undefined) {
           const targetThick =
             thickness !== null
               ? thickness
@@ -1616,6 +2416,9 @@ const sharedActions = {
             state.defaultMaterialId = patch.materialId;
           } else if (thickness !== null) {
             patch = { thickness };
+          }
+          if (colorHex !== undefined) {
+            patch.colorHex = colorHex;
           }
           const res = setPanelMaterial(draft, pid, patch);
           if (res.autoSwitchedMount) autoFlushed += 1;
@@ -1705,6 +2508,7 @@ const panelInspector = mountPanelInspector(document.querySelector('.viewport-wra
     }
   },
   onSetMount(panelId, mount) {
+    state.selectedArm = null;
     runEdit((draft) => {
       if (mount === 'slot') {
         const panel = draft.panels.find((p) => p.id === panelId);
@@ -1715,6 +2519,49 @@ const panelInspector = mountPanelInspector(document.querySelector('.viewport-wra
         }
       }
       setPanelMount(draft, panelId, mount);
+    });
+  },
+  onSetFlushMethod(panelId, method) {
+    sharedActions.onPanelFlushMethodChange(panelId, method);
+  },
+  onSelectArm(panelId, armId) {
+    state.selectedPanelId = panelId;
+    state.selectedArm = armId ? { panelId, armId } : null;
+    syncAll();
+  },
+  onMoveArm(panelId, armId, { deltaMm = 0, center = false } = {}) {
+    runEdit((draft) => {
+      if (center) {
+        const panel = draft.panels.find((p) => p.id === panelId);
+        const arm = panel?.flushArms?.find((a) => a.id === armId);
+        if (arm) arm.pos = 0.5;
+      } else {
+        moveFlushArm(draft, panelId, armId, { deltaMm, snapMm: 0 });
+      }
+    });
+  },
+  onDeleteArm(panelId, armId) {
+    state.selectedArm = null;
+    const ok = runEdit((draft) => {
+      deleteFlushArm(draft, panelId, armId);
+    });
+    if (ok) updatePickPill('Deleted flush support arm (Ctrl+Z to undo)');
+  },
+  onAddArm(panelId, side) {
+    let addedId = null;
+    const ok = runEdit((draft) => {
+      const { arm } = addFlushArm(draft, panelId, side);
+      addedId = arm.id;
+    });
+    if (ok && addedId) {
+      state.selectedArm = { panelId, armId: addedId };
+      syncAll();
+      updatePickPill('Added support arm');
+    }
+  },
+  onSetArmScrewed(panelId, armId, screwed) {
+    runEdit((draft) => {
+      setFlushArmScrewed(draft, panelId, armId, screwed);
     });
   },
   onMergeOverlay(panelIdA, panelIdB) {
@@ -1747,6 +2594,20 @@ const railInspector = mountRailInspector(document.querySelector('.viewport-wrap'
     viewport.setSelectedRails(state.selectedRailIds);
     syncUIOnly();
     updatePickPill(`Selected full rail run (${state.selectedRailIds.length} segments)`);
+  },
+  onSelectFloorLegs() {
+    const info = getFloorLegInfo(getActiveTopology());
+    if (info.columnLegEdgeIds.length === 0) return;
+    state.selectedCellId = null;
+    state.selectedPanelId = null;
+    state.selectedArm = null;
+    state.selectedRailIds = [...info.columnLegEdgeIds];
+    viewport.setSelectedRails(state.selectedRailIds);
+    syncUIOnly();
+    updatePickPill(`Selected all ${info.columnLegEdgeIds.length} floor legs`);
+  },
+  onSetLegClearance(targetClearanceMm) {
+    sharedActions.onSetLegClearance(targetClearanceMm);
   },
   onTrimRail(edgeId, newLength, keepSide) {
     viewport.clearRailCutPreview();
@@ -2079,6 +2940,19 @@ const sidebar = mountSidebar(document.querySelector('#sidebar'), {
     });
   },
 
+  onApplyTemplate(templateId, opts) {
+    applyFurnitureTemplate(templateId, opts);
+  },
+
+  onApplyJointKit(kitId) {
+    applyProjectJointKit(kitId);
+  },
+
+  onOpenJointDatabase() {
+    contextMenu.close();
+    jointSelectionWin.open();
+  },
+
   onSelectCell(cellId) {
     const topo = getActiveTopology();
     viewport.clearRailCutPreview();
@@ -2094,42 +2968,11 @@ const sidebar = mountSidebar(document.querySelector('#sidebar'), {
     syncUIOnly();
   },
 
-  onPreviewChange(patch) {
-    const nextAxis = patch.axis ?? state.preview.axis;
-    const nextMount = patch.mount ?? state.preview.mount;
-    const nextRatio = patch.ratio ?? state.preview.ratio;
-
-    state.preview = { axis: nextAxis, mount: nextMount, ratio: nextRatio };
-    if (patch.applySnap || patch.axis) {
-      state.preview.ratio = applySnappedRatio(nextRatio);
-    }
-    if (patch.showGuide) {
-      setSplitGuideVisible(true);
-    }
-
-    state.error = '';
-    const topo = getActiveTopology();
-    viewport.updateGuide(topo, state.selectedCellId, state.preview, state.selectedPanelId);
-    sidebar.updatePreviewReadout(topo, state.selectedCellId, state.preview, state.showSplitGuide);
-    floatingHud.update(getViewState());
-  },
-
   onSnapChange(snapMm) {
     state.snapMm = snapMm;
     state.preview.ratio = applySnappedRatio(state.preview.ratio);
     viewport.updateGuide(getActiveTopology(), state.selectedCellId, state.preview, state.selectedPanelId);
     syncUIOnly();
-  },
-
-  onSplit() {
-    if (!state.selectedCellId) return;
-    runEdit((draft) => {
-      const res = splitCell(draft, state.selectedCellId, state.preview.axis, state.preview.ratio, {
-        mount: state.preview.mount,
-      });
-      state.preview.ratio = 0.5;
-      return { selectedCellId: res.cells[0].id, selectedPanelId: null };
-    });
   },
 
   doUndo() {
@@ -2244,14 +3087,190 @@ const bomPanel = mountBomPanel({
   },
 });
 
+function applyProjectJointPatch(patch, statusText) {
+  contextMenu.close();
+  state.selectedRailIds = [];
+  viewport.setSelectedRails([]);
+  pushHistory(snapshotScene());
+  for (const obj of state.objects) {
+    const draft = cloneTopology(obj.topology);
+    setProjectEnabledJointTypes(draft, patch);
+    obj.topology = draft;
+  }
+  state.error = '';
+  syncAll();
+  if (statusText) updatePickPill(statusText);
+}
+
+function applyProjectJointKit(kitId) {
+  const kit = JOINT_KITS.find((k) => k.id === kitId);
+  if (!kit) return;
+  const enabledMap = getKitEnabledMap(kit.id);
+  applyProjectJointPatch(enabledMap, `Joint kit set to "${kit.name}"`);
+}
+
+const advancedSettings = mountAdvancedSettings({
+  anchorEl: studioColumnEl,
+  triggerBtn: advSettingsBtn,
+  onSetGlobalPriority(order) {
+    const active = getActiveObject();
+    const prevKey = getGlobalAxisPriority(active.topology).join('');
+    const nextKey = order.join('');
+    if (prevKey === nextKey) return;
+    contextMenu.close();
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
+    const ok = runEdit((draft) => {
+      setGlobalAxisPriority(draft, order);
+    });
+    if (ok) {
+      const label = order.map((a) => a.toUpperCase()).join(' > ');
+      updatePickPill(`Global rail priority set to ${label} (${active.name})`);
+    }
+  },
+  onClearNodeOverrides() {
+    const active = getActiveObject();
+    const count = Object.keys(active.topology.nodePriorities || {}).length;
+    if (count === 0) return;
+    contextMenu.close();
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
+    const order = getGlobalAxisPriority(active.topology);
+    const ok = runEdit((draft) => {
+      setGlobalAxisPriority(draft, order, { clearNodeOverrides: true });
+    });
+    if (ok) {
+      updatePickPill(`Cleared ${count} per-node rail override${count === 1 ? '' : 's'}`);
+    }
+  },
+  onSetStockBarLength(lengthMm) {
+    const clamped = Math.max(300, Math.min(6000, Math.round(Number(lengthMm) || 2000)));
+    contextMenu.close();
+    state.selectedRailIds = [];
+    viewport.setSelectedRails([]);
+    pushHistory(snapshotScene());
+    for (const obj of state.objects) {
+      const draft = cloneTopology(obj.topology);
+      setStockBarLength(draft, clamped);
+      obj.topology = draft;
+    }
+    state.error = '';
+    syncAll();
+    const extCount = state.validation?.counts?.inline_extender || 0;
+    updatePickPill(
+      extCount > 0
+        ? `Stock bar set to ${clamped} mm · auto-added ${extCount} inline extender(s) (一字条)`
+        : `Stock bar length set to ${clamped} mm`
+    );
+  },
+});
+
+const jointSelectionWin = mountJointSelectionWindow({
+  onToggleJointType(jointId, enabled) {
+    const def = JOINT_CATALOG.find((j) => j.id === jointId);
+    const label = def
+      ? `${def.name} ${enabled ? 'enabled' : 'disabled'} for project`
+      : `Updated project joints`;
+    applyProjectJointPatch({ [jointId]: Boolean(enabled) }, label);
+  },
+  onApplyJointKit(kitId) {
+    applyProjectJointKit(kitId);
+  },
+});
+
+const accessoriesWin = mountAccessoriesWindow({
+  onDragMoveClient(clientX, clientY, accId) {
+    const def = getAccessoryDef(accId);
+    if (def?.placementMode === 'rail_face') {
+      const hit = viewport.findRailFaceAtClientPoint(clientX, clientY);
+      viewport.highlightRailDropPoint(hit);
+      return hit;
+    }
+    const hit = viewport.findNearestFloorNodeAtClientPoint(clientX, clientY);
+    if (hit && hit.distPx <= 140) {
+      viewport.highlightAccessoryDropNode(hit.node.id);
+      return hit.node;
+    }
+    viewport.highlightAccessoryDropNode(null);
+    return null;
+  },
+  onDragEnd() {
+    viewport.highlightAccessoryDropNode(null);
+  },
+  onDropAccessoryOnNode(clientX, clientY, accId, extra = {}) {
+    const def = getAccessoryDef(accId);
+    if (!def) return;
+    if (def.placementMode === 'rail_face') {
+      const hit = viewport.findRailFaceAtClientPoint(clientX, clientY);
+      if (!hit) return;
+      const boreMm = Number(extra.boreMm) || 8;
+      const ok = runEdit((draft) => {
+        addRailAccessory(draft, {
+          type: accId,
+          boreMm,
+          railAxis: hit.railAxis,
+          x: hit.x,
+          y: hit.y,
+          z: hit.z,
+          mountAxis: hit.mountAxis,
+          mountSign: hit.mountSign,
+        });
+      });
+      if (ok) {
+        const tag = accId === 'bar_holder_side' ? `SK${boreMm}` : `SHF${boreMm}`;
+        updatePickPill(`Placed ${tag} on ${hit.railAxis.toUpperCase()} rail (${hit.mountSign > 0 ? '+' : '−'}${hit.mountAxis.toUpperCase()} face)`);
+      }
+      return;
+    }
+
+    const hit = viewport.findNearestFloorNodeAtClientPoint(clientX, clientY);
+    if (!hit || hit.distPx > 140) return;
+    const ok = runEdit((draft) => {
+      setNodeAccessory(draft, hit.node.id, accId);
+    });
+    if (ok) {
+      updatePickPill(`Attached ${def.shortLabel} to floor leg ${hit.node.id}`);
+    }
+  },
+  onApplyAllFloorLegs(accId) {
+    const def = getAccessoryDef(accId);
+    let count = 0;
+    const ok = runEdit((draft) => {
+      count = applyAccessoryToAllFloorLegs(draft, accId);
+    });
+    if (ok && def) {
+      updatePickPill(`Installed ${def.shortLabel} on all ${count} floor leg(s)`);
+    }
+  },
+  onRemoveRailAccessory(raId) {
+    const ok = runEdit((draft) => {
+      removeRailAccessory(draft, raId);
+    });
+    if (ok) updatePickPill('Removed rail bar holder');
+  },
+  onClearAllAccessories() {
+    let removed = 0;
+    const ok = runEdit((draft) => {
+      removed = applyAccessoryToAllFloorLegs(draft, null) + clearAllRailAccessories(draft);
+    });
+    if (ok && removed > 0) {
+      updatePickPill(`Removed ${removed} accessory unit(s)`);
+    }
+  },
+});
+
 function getViewState() {
-  const topo = getActiveTopology();
+  const active = getActiveObject();
+  const topo = active.topology;
   return {
     topology: topo,
     bom: state.bom,
     selectedCellId: state.selectedCellId,
     selectedPanelId: state.selectedPanelId,
+    activeTemplateId: active.templateId || null,
     mergeNeighbors: getMergeableNeighbors(topo, state.selectedCellId),
+    getMergeableOverlays: (pid) => getMergeableOverlayPanels(topo, pid),
+    legInfo: getFloorLegInfo(topo),
     preview: state.preview,
     showSplitGuide: state.showSplitGuide,
     snapMm: state.snapMm,
@@ -2291,9 +3310,11 @@ function updateValidationOverlays() {
     floatingWarnBanner.hidden = false;
   } else if (allWarnings.length > 0) {
     const hasClashes = (validation.bracePanelCollisions?.length || 0) > 0;
+    const hasFlushIssues = (validation.flushIssuesByPanelId?.size || 0) > 0;
+    const canFix = hasClashes || hasFlushIssues;
     floatingWarnText.textContent = `⚠ [${active.name}] ${allWarnings[0]}`;
-    floatingWarnFixBtn.textContent = hasClashes ? 'Auto-Fix Clashes' : 'Auto-Fix Nodes';
-    floatingWarnFixBtn.hidden = !hasClashes;
+    floatingWarnFixBtn.textContent = canFix ? 'Auto-Fix Clashes' : 'Auto-Fix Nodes';
+    floatingWarnFixBtn.hidden = !canFix;
     floatingWarnBanner.hidden = false;
   } else {
     floatingWarnBanner.hidden = true;
@@ -2301,10 +3322,23 @@ function updateValidationOverlays() {
 
   const bomEl = document.querySelector('#bom-extrusions');
   if (bomEl && !bomEl.textContent.includes('\n\nJoints:')) {
-    const { inner_brace, insertion, outer_brace } = validation.counts;
+    const {
+      inner_brace = 0,
+      insertion = 0,
+      insertion_holed = 0,
+      corner_insertion = 0,
+      outer_brace = 0,
+      l_block = 0,
+      corner_block = 0,
+    } = validation.counts;
     const { corner, tee, cross } = validation.outerShapes;
+    const extras = [];
+    if (corner_insertion > 0) extras.push(`${corner_insertion} 3-way insert`);
+    if (l_block > 0) extras.push(`${l_block} L-block`);
+    if (corner_block > 0) extras.push(`${corner_block} corner-block`);
+    const extraStr = extras.length ? ` · ${extras.join(' · ')}` : '';
     const multiNote = state.objects.length > 1 ? `\n(Active: ${active.name} · ${state.objects.length} objects in scene)` : '';
-    bomEl.textContent += `\n\nJoints: ${inner_brace} inner · ${insertion} insert · ${outer_brace} outer (L:${corner} T:${tee} X:${cross})${multiNote}`;
+    bomEl.textContent += `\n\nJoints: ${inner_brace} inner · ${insertion + insertion_holed} insert · ${outer_brace} outer (L:${corner} T:${tee} X:${cross})${extraStr}${multiNote}`;
   }
 }
 
@@ -2349,6 +3383,7 @@ function syncUIOnly() {
   panelInspector.update({
     topology: vs.topology,
     selectedPanelId: state.selectedPanelId,
+    selectedArm: state.selectedArm,
     getMergeableOverlays: (pid) => getMergeableOverlayPanels(vs.topology, pid),
     getOverlayAllowed: (pid) => canPanelUseOverlay(vs.topology, pid),
     getSlotBlockedReason: (pid) => state.validation?.slotBlockedById?.get(pid) || '',
@@ -2361,7 +3396,24 @@ function syncUIOnly() {
     topology: vs.topology,
     selectedRailIds: state.selectedRailIds,
     getOpenings: (rids) => findFramedOpeningsForRails(vs.topology, rids),
+    legInfo: vs.legInfo,
     snapMm: state.snapMm,
+  });
+  const activeObj = getActiveObject();
+  advancedSettings.update({
+    frameName: activeObj.name,
+    axisPriority: getGlobalAxisPriority(vs.topology),
+    nodeOverrideCount: Object.keys(vs.topology.nodePriorities || {}).length,
+    stockBarLengthMm: getStockBarLength(vs.topology),
+    extenderCount: state.validation?.counts?.inline_extender || 0,
+  });
+  jointSelectionWin.update({
+    profile: vs.topology?.profile || 20,
+    enabledJointTypes: getEnabledJointTypes(vs.topology),
+  });
+  accessoriesWin.update({
+    frameName: activeObj.name,
+    topology: vs.topology,
   });
 }
 
@@ -2383,12 +3435,22 @@ if (
     state.selectedPanelId = null;
   }
 
+  if (state.selectedArm) {
+    const armPanel = topology.panels.find(
+      (p) => p.id === state.selectedArm.panelId && p.enabled !== false && p.mount === 'flush'
+    );
+    if (!armPanel || !(armPanel.flushArms || []).some((a) => a.id === state.selectedArm.armId)) {
+      state.selectedArm = null;
+    }
+  }
+
   state.preview.ratio = applySnappedRatio(state.preview.ratio);
   state.validation = validateStructureAndJoints(topology);
   const panelCheck = validatePanelsAndBraces(topology, state.validation, { clearance: state.clearance });
   state.validation.collidingPanelIds = panelCheck.collidingPanelIds;
   state.validation.bracePanelCollisions = panelCheck.bracePanelCollisions;
   state.validation.slotBlockedById = panelCheck.slotBlockedById;
+  state.validation.flushIssuesByPanelId = panelCheck.flushIssuesByPanelId;
   state.validation.warnings = [...new Set([...(state.validation.warnings || []), ...panelCheck.warnings])];
   state.bom = generateBOM(topology, { slotDepth: state.slotDepth, clearance: state.clearance });
   state.bom.jointSummary = state.validation;
@@ -2396,6 +3458,7 @@ if (
   viewport.renderModel(topology, {
     selectedCellId: state.selectedCellId,
     selectedPanelId: state.selectedPanelId,
+    selectedArm: state.selectedArm,
     preview: state.preview,
     slotDepth: state.slotDepth,
     clearance: state.clearance,
@@ -2502,6 +3565,19 @@ function deleteSelectedRailsByIds(edgeIds) {
 function deleteCurrentSelection() {
   contextMenu.close();
   clearQuickMove();
+
+  // 0. Selected flush support arm -> delete immediately
+  if (state.selectedArm) {
+    const { panelId, armId } = state.selectedArm;
+    state.selectedArm = null;
+    const ok = runEdit((draft) => {
+      deleteFlushArm(draft, panelId, armId);
+    });
+    if (ok) {
+      updatePickPill('Deleted flush support arm (Ctrl+Z to undo)');
+    }
+    return;
+  }
 
   // 1. Selected rail(s) -> delete immediately
   if (state.selectedRailIds.length > 0) {
@@ -2691,6 +3767,28 @@ window.addEventListener('keydown', (e) => {
 
   if (typingInInput) return;
 
+  if (e.key === 'Escape' && isTemplateMenuOpen) {
+    e.preventDefault();
+    closeTemplateMenu();
+    return;
+  }
+
+  if (e.key === 'Escape' && jointSelectionWin.isOpen()) {
+    e.preventDefault();
+    jointSelectionWin.close();
+    return;
+  }
+  if (e.key === 'Escape' && accessoriesWin.isOpen()) {
+    e.preventDefault();
+    accessoriesWin.close();
+    return;
+  }
+  if (e.key === 'Escape' && advancedSettings.isOpen()) {
+    e.preventDefault();
+    advancedSettings.close();
+    return;
+  }
+
   // 1.5 Delete / Backspace -> Delete selected Rail(s), Panel, or Cell (with confirmation for Cell)
   if (
     (e.key === 'Delete' || e.key === 'Backspace') &&
@@ -2698,9 +3796,10 @@ window.addEventListener('keydown', (e) => {
     !e.metaKey &&
     !e.altKey &&
     editor2dLayer.hidden &&
-    !bomPanel.isOpen()
+    !bomPanel.isOpen() &&
+    state.renderMode === 'cad'
   ) {
-    if (state.selectedRailIds.length > 0 || state.selectedPanelId || state.selectedCellId) {
+    if (state.selectedArm || state.selectedRailIds.length > 0 || state.selectedPanelId || state.selectedCellId) {
       e.preventDefault();
       deleteCurrentSelection();
       return;

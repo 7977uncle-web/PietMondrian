@@ -1,4 +1,6 @@
 // src/core/panels.js
+import { getJointClearances, recommendSlotGasket, getEnabledJointTypes } from './jointRegistry.js';
+
 const EPS = 0.01;
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -20,6 +22,139 @@ export const PANEL_MOUNTS = {
   },
 };
 
+export const FLUSH_METHODS = {
+  insertion_holed: {
+    id: 'insertion_holed',
+    label: 'Insertion w/ Hole',
+    shortLabel: 'Insert (Hole)',
+    description: 'Screws onto hidden corner insertion connectors with M5 panel holes.',
+  },
+  arm_screwed: {
+    id: 'arm_screwed',
+    label: 'Support Arms (Screw Hole)',
+    shortLabel: 'Arms (Screwed)',
+    description: '4 movable T-slot support arms with screw holes (horizontal & vertical).',
+  },
+  arm_screwless: {
+    id: 'arm_screwless',
+    label: 'Support Arms (Screwless)',
+    shortLabel: 'Arms (No Screw)',
+    description: '4 movable screwless gravity shelf ledges (horizontal shelves only).',
+  },
+};
+
+export const FLUSH_SIDES = ['u0', 'u1', 'v0', 'v1'];
+
+export function getPanelSideLabel(axis, side) {
+  if (axis === 'y') {
+    return { u0: 'Left (-X)', u1: 'Right (+X)', v0: 'Back (-Z)', v1: 'Front (+Z)' }[side] || side;
+  }
+  if (axis === 'x') {
+    return { u0: 'Back (-Z)', u1: 'Front (+Z)', v0: 'Bottom (-Y)', v1: 'Top (+Y)' }[side] || side;
+  }
+  return { u0: 'Left (-X)', u1: 'Right (+X)', v0: 'Bottom (-Y)', v1: 'Top (+Y)' }[side] || side;
+}
+
+export function getMaxArmBoardThickness(profile = 20) {
+  return profile <= 20 ? 12 : 18;
+}
+
+export function createDefaultFlushArms(panel, topology, { screwed = true } = {}) {
+  const p = topology?.profile || 20;
+  const [u, v] = panelUVAxes(panel.axis);
+  const b = panel.bounds;
+  const clearU = Math.max(12, round2((b[`${u}1`] - b[`${u}0`]) - p));
+  const clearV = Math.max(12, round2((b[`${v}1`] - b[`${v}0`]) - p));
+
+  const makeLen = (span) => {
+    const target = Math.min(60, Math.max(24, round2(span * 0.25)));
+    return round2(Math.max(10, Math.min(target, span - 4)));
+  };
+
+  return FLUSH_SIDES.map((side) => {
+    const slideSpan = side === 'u0' || side === 'u1' ? clearV : clearU;
+    return {
+      id: `${panel.id}_arm_${side}`,
+      side,
+      pos: 0.5,
+      length: makeLen(slideSpan),
+      screwed: Boolean(screwed),
+    };
+  });
+}
+
+export function computeFlushArmGeometry(panel, arm, topology) {
+  const p = topology?.profile || 20;
+  const hp = p / 2;
+  const [u, v] = panelUVAxes(panel.axis);
+  const b = panel.bounds;
+  const mat = getPanelMaterial(panel);
+
+  const onU = arm.side === 'u0' || arm.side === 'u1';
+  const inwardAxis = onU ? u : v;
+  const slideAxis = onU ? v : u;
+  const inwardSign = arm.side === 'u0' || arm.side === 'v0' ? 1 : -1;
+  const railCenterCoord = b[arm.side === 'u0' ? `${u}0` : arm.side === 'u1' ? `${u}1` : arm.side === 'v0' ? `${v}0` : `${v}1`];
+  const railFaceCoord = railCenterCoord + inwardSign * hp;
+
+  const clearLo = b[`${slideAxis}0`] + hp;
+  const clearHi = b[`${slideAxis}1`] - hp;
+  const clearSpan = Math.max(8, round2(clearHi - clearLo));
+
+  const rawLen = Number.isFinite(arm.length) && arm.length > 0 ? arm.length : Math.min(60, Math.max(24, clearSpan * 0.25));
+  const armLen = round2(Math.max(10, Math.min(rawLen, clearSpan - 2)));
+  const minCenter = round2(clearLo + armLen / 2 + 1);
+  const maxCenter = round2(clearHi - armLen / 2 - 1);
+  const pos = Math.max(0, Math.min(1, Number.isFinite(arm.pos) ? arm.pos : 0.5));
+  const centerSlide =
+    maxCenter > minCenter
+      ? round2(minCenter + pos * (maxCenter - minCenter))
+      : round2((clearLo + clearHi) / 2);
+
+  // L-profile shelf support arm sitting under/against the flush sheet face
+  const ledgeDepth = Math.max(10, Math.min(14, p * 0.55));
+  const ledgeThick = Math.max(3.5, Math.min(5, p * 0.2));
+  const normalOffset = panel.axis === 'y'
+    ? -(mat.thickness / 2 + ledgeThick / 2 + 0.3)
+    : -(mat.thickness / 2 + ledgeThick / 2 + 0.3);
+
+  const center = { x: 0, y: 0, z: 0 };
+  center[panel.axis] = round2(panel.coord + normalOffset);
+  center[inwardAxis] = round2(railFaceCoord + inwardSign * (ledgeDepth / 2));
+  center[slideAxis] = centerSlide;
+
+  // White selectable dot positioned cleanly on the visible side of the arm
+  const dotPos = { ...center };
+  dotPos[panel.axis] = round2(panel.coord + (panel.axis === 'y' ? (mat.thickness / 2 + 2.5) : (mat.thickness / 2 + 2.5)));
+  dotPos[inwardAxis] = round2(railFaceCoord + inwardSign * (ledgeDepth * 0.55));
+
+  return {
+    panelId: panel.id,
+    armId: arm.id,
+    side: arm.side,
+    sideLabel: getPanelSideLabel(panel.axis, arm.side),
+    normalAxis: panel.axis,
+    inwardAxis,
+    inwardSign,
+    slideAxis,
+    railCenterCoord,
+    railFaceCoord,
+    clearLo,
+    clearHi,
+    clearSpan,
+    armLen,
+    ledgeDepth,
+    ledgeThick,
+    minCenter,
+    maxCenter,
+    centerSlide,
+    offsetFromLo: round2(centerSlide - clearLo),
+    center,
+    dotPos,
+    screwed: Boolean(arm.screwed),
+  };
+}
+
 export const PANEL_MATERIALS = [
   { id: 'unassigned', category: 'unassigned', name: 'Unassigned (Placeholder)', thickness: 5, colorHex: '#64748b', opacity: 0.55, finish: 'matte' },
   { id: 'acrylic_clear_3', category: 'acrylic', name: 'Clear Acrylic (3 mm)', thickness: 3, colorHex: '#bae6fd', opacity: 0.34, finish: 'gloss' },
@@ -38,11 +173,49 @@ export const PANEL_MATERIALS = [
   { id: 'melamine_white_18', category: 'wood', name: 'White Melamine (18 mm)', thickness: 18, colorHex: '#f1f5f9', opacity: 0.98, finish: 'matte' },
 ];
 
+export const ACRYLIC_COLOR_PRESETS = [
+  { name: 'Clear Ice', hex: '#BAE6FD' },
+  { name: 'Frost White', hex: '#E2E8F0' },
+  { name: 'Pure White', hex: '#F8FAFC' },
+  { name: 'Matte Black', hex: '#1E293B' },
+  { name: 'Smoke Grey', hex: '#64748B' },
+  { name: 'Mondrian Red', hex: '#D93829' },
+  { name: 'Cobalt Blue', hex: '#1D56C6' },
+  { name: 'Mondrian Yellow', hex: '#F2C94C' },
+  { name: 'Amber', hex: '#D97706' },
+  { name: 'Emerald', hex: '#10B981' },
+  { name: 'Fluorescent Orange', hex: '#F97316' },
+  { name: 'Blush Pink', hex: '#F472B6' },
+];
+
+export function normalizeHexColor(input) {
+  if (typeof input !== 'string') return null;
+  let s = input.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(s)) {
+    s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(s)) return null;
+  return `#${s.toUpperCase()}`;
+}
+
+export function getAcrylicColorLabel(hex) {
+  const norm = normalizeHexColor(hex);
+  if (!norm) return '';
+  const match = ACRYLIC_COLOR_PRESETS.find((c) => c.hex.toUpperCase() === norm);
+  return match ? match.name : norm;
+}
+
 const MATERIAL_BY_ID = new Map(PANEL_MATERIALS.map((m) => [m.id, m]));
 const AXIS_PRIORITY = { y: 3, z: 2, x: 1 }; // Y > Z > X
 
 export function getMaterialPreset(materialId) {
   return MATERIAL_BY_ID.get(materialId) || PANEL_MATERIALS[0];
+}
+
+export function isAcrylicMaterial(materialIdOrObj) {
+  if (!materialIdOrObj) return false;
+  if (typeof materialIdOrObj === 'object') return materialIdOrObj.category === 'acrylic';
+  return getMaterialPreset(materialIdOrObj).category === 'acrylic';
 }
 
 export function getPanelMaterial(panel) {
@@ -51,7 +224,23 @@ export function getPanelMaterial(panel) {
     Number.isFinite(panel?.thickness) && panel.thickness > 0
       ? round2(panel.thickness)
       : preset.thickness;
-  return { ...preset, thickness };
+  const presetHex = normalizeHexColor(preset.colorHex) || preset.colorHex;
+  const customHex =
+    preset.category === 'acrylic' ? normalizeHexColor(panel?.colorHex) : null;
+  const colorHex = customHex || presetHex;
+  const isCustomColor = Boolean(customHex && customHex !== presetHex);
+  const opacity =
+    isCustomColor && preset.id.startsWith('acrylic_clear')
+      ? Math.max(preset.opacity, 0.48)
+      : preset.opacity;
+  return {
+    ...preset,
+    thickness,
+    colorHex,
+    opacity,
+    customColorHex: isCustomColor ? customHex : null,
+    colorLabel: isCustomColor ? getAcrylicColorLabel(customHex) : null,
+  };
 }
 
 export function getMaxSlotThickness(profile = 20) {
@@ -345,8 +534,12 @@ export function calculatePanelCut(
     category: mat.category,
     thickness: mat.thickness,
     colorHex: mat.colorHex,
+    customColorHex: mat.customColorHex || null,
+    colorLabel: mat.colorLabel || null,
     opacity: mat.opacity,
     finish: mat.finish,
+    flushMethod: panel.mount === 'flush' ? (panel.flushMethod || 'insertion_holed') : null,
+    flushArms: panel.mount === 'flush' && Array.isArray(panel.flushArms) ? panel.flushArms : [],
   };
 }
 
@@ -387,7 +580,9 @@ export function getPanelSlotBlockers(topology, panel, jointValidation) {
       if (node[v] < b[`${v}0`] - EPS || node[v] > b[`${v}1`] + EPS) continue;
 
       for (const pr of jt.pairs || []) {
-        if ((pr.type !== 'inner_brace' && pr.type !== 'insertion') || pr.plane !== panelPlane) continue;
+        const cl = getJointClearances(pr.type);
+        const isSlotBlocker = cl.blocksSlot || cl.blocksFlush;
+        if (!isSlotBlocker || pr.plane !== panelPlane) continue;
         const insidePanel = [pr.d1, pr.d2].every((d) => {
           const probe = node[d.axis] + d.sign * 1;
           return probe >= b[`${d.axis}0`] - EPS && probe <= b[`${d.axis}1`] + EPS;
@@ -414,9 +609,10 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
   const collidingPanelIds = new Set();
   const bracePanelCollisions = [];
   const slotBlockedById = new Map();
+  const flushIssuesByPanelId = new Map();
 
   if (!topology?.panels?.length) {
-    return { warnings, collidingPanelIds, bracePanelCollisions, slotBlockedById };
+    return { warnings, collidingPanelIds, bracePanelCollisions, slotBlockedById, flushIssuesByPanelId };
   }
 
   const maxSlot = getMaxSlotThickness(topology.profile);
@@ -437,6 +633,20 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
       warnings.push(
         `Panel ${pLabel} (${mat.thickness} mm ${mat.name}) is too thick for a ${topology.profile}${topology.profile} T-slot (max ${maxSlot} mm). Switch to Flush or Overlay.`
       );
+    } else if (panel.mount === 'slot') {
+      const gasket = recommendSlotGasket(topology.profile, mat.thickness);
+      if (gasket.needed) {
+        const enabled = getEnabledJointTypes(topology);
+        if (enabled[gasket.jointId]) {
+          warnings.push(
+            `Slot gasket needed on Panel ${pLabel} (${mat.thickness} mm sheet in ${gasket.slotWidth} mm ${topology.profile}${topology.profile} slot · ${gasket.gap} mm gap) — use ${gasket.label} (added to BOM).`
+          );
+        } else {
+          warnings.push(
+            `Loose slot fit on Panel ${pLabel} (${mat.thickness} mm sheet in ${gasket.slotWidth} mm slot · ${gasket.gap} mm gap) — enable ${gasket.label} in Joints & Accessories to stop rattle.`
+          );
+        }
+      }
     }
 
     if (panel.mount === 'overlay') {
@@ -463,8 +673,10 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
 
       if (panel.mount === 'slot' || panel.mount === 'flush') {
         for (const pr of jt.pairs || []) {
-          const blocksSlot = panel.mount === 'slot' && pr.type === 'insertion';
-          if ((pr.type !== 'inner_brace' && !blocksSlot) || pr.plane !== panelPlane) continue;
+          const cl = getJointClearances(pr.type);
+          const blocksSlot = panel.mount === 'slot' && cl.blocksSlot;
+          const blocksFlush = cl.blocksFlush;
+          if ((!blocksFlush && !blocksSlot) || pr.plane !== panelPlane) continue;
           const insidePanel = [pr.d1, pr.d2].every((d) => {
             const probe = node[d.axis] + d.sign * 1;
             return probe >= b[`${d.axis}0`] - EPS && probe <= b[`${d.axis}1`] + EPS;
@@ -478,7 +690,7 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
               nodeId: jt.nodeId,
               pairKey: pr.key,
               detail: blocksSlot
-                ? `Insertion connector at ${jt.nodeId} (${pr.label}) blocks Slot Panel ${pLabel} — switch to Flush`
+                ? `Insertion connector at ${jt.nodeId} (${pr.label}) blocks Slot Panel ${pLabel} — switch to Flush or Corner Block`
                 : `Inner brace at ${jt.nodeId} (${pr.label}) blocks Panel ${pLabel} (${panel.mount})`,
             });
           }
@@ -537,10 +749,95 @@ export function validatePanelsAndBraces(topology, jointValidation, { clearance =
     }
   }
 
+  // Flush sheet physics checks:
+  // 1) Vertical flush sheet using screwless installation -> warn
+  // 2) Any side of a flush sheet lacking support (missing arm or missing insertion_holed braces) -> warn
+  for (const panel of topology.panels) {
+    if (panel.enabled === false || panel.mount !== 'flush') continue;
+    const pLabel = panel.label || panel.id;
+    const method = panel.flushMethod || 'insertion_holed';
+    const isVertical = panel.axis === 'x' || panel.axis === 'z';
+    const issues = [];
+
+    if (method === 'arm_screwed' || method === 'arm_screwless') {
+      const arms = Array.isArray(panel.flushArms) ? panel.flushArms : [];
+
+      // Physics Rule 1: Vertical flush sheet with screwless support
+      const hasScrewless = method === 'arm_screwless' || arms.some((a) => !a.screwed);
+      if (isVertical && hasScrewless) {
+        const msg = `Unsafe vertical flush mount on Panel ${pLabel}: vertical sheet uses screwless arm(s) and can fall out — switch to Arms (Screw Hole) or Insertion w/ Hole.`;
+        issues.push({ kind: 'vertical_screwless', detail: msg });
+        warnings.push(msg);
+      }
+
+      // Physics Rule 2: Every side (u0, u1, v0, v1) must have at least 1 support arm
+      const missingSides = FLUSH_SIDES.filter((side) => !arms.some((a) => a.side === side));
+      if (missingSides.length > 0) {
+        const sideNames = missingSides.map((s) => getPanelSideLabel(panel.axis, s));
+        const msg = `Unsupported flush edge on Panel ${pLabel}: no support arm on ${sideNames.join(', ')}.`;
+        issues.push({ kind: 'unsupported_side', missingSides, detail: msg });
+        warnings.push(msg);
+      }
+    } else if (method === 'insertion_holed' && jointValidation?.joints?.length) {
+      const [u, v] = panelUVAxes(panel.axis);
+      const panelPlane = [u, v].sort().join('');
+      const b = panel.bounds;
+      const sideCounts = { u0: 0, u1: 0, v0: 0, v1: 0 };
+      const cornerSupported = new Set();
+
+      for (const jt of jointValidation.joints) {
+        const node = jt.node;
+        if (Math.abs(node[panel.axis] - panel.coord) > EPS) continue;
+        if (node[u] < b[`${u}0`] - EPS || node[u] > b[`${u}1`] + EPS) continue;
+        if (node[v] < b[`${v}0`] - EPS || node[v] > b[`${v}1`] + EPS) continue;
+
+        const hasHoledInPanel = (jt.pairs || []).some((pr) => {
+          if (!getJointClearances(pr.type).supportsFlushPanel || pr.plane !== panelPlane) return false;
+          return [pr.d1, pr.d2].every((d) => {
+            const probe = node[d.axis] + d.sign * 1;
+            return probe >= b[`${d.axis}0`] - EPS && probe <= b[`${d.axis}1`] + EPS;
+          });
+        });
+        if (!hasHoledInPanel) continue;
+
+        const atU0 = Math.abs(node[u] - b[`${u}0`]) < EPS;
+        const atU1 = Math.abs(node[u] - b[`${u}1`]) < EPS;
+        const atV0 = Math.abs(node[v] - b[`${v}0`]) < EPS;
+        const atV1 = Math.abs(node[v] - b[`${v}1`]) < EPS;
+        if (atU0) sideCounts.u0 += 1;
+        if (atU1) sideCounts.u1 += 1;
+        if (atV0) sideCounts.v0 += 1;
+        if (atV1) sideCounts.v1 += 1;
+        if (atU0 && atV0) cornerSupported.add('u0v0');
+        if (atU1 && atV0) cornerSupported.add('u1v0');
+        if (atU0 && atV1) cornerSupported.add('u0v1');
+        if (atU1 && atV1) cornerSupported.add('u1v1');
+      }
+
+      const missingSides = FLUSH_SIDES.filter((s) => sideCounts[s] === 0);
+      if (missingSides.length > 0) {
+        const sideNames = missingSides.map((s) => getPanelSideLabel(panel.axis, s));
+        const msg = `Unsupported flush edge on Panel ${pLabel}: ${sideNames.join(', ')} side(s) have no Insertion w/ Hole support.`;
+        issues.push({ kind: 'unsupported_side', missingSides, detail: msg });
+        warnings.push(msg);
+      } else if (cornerSupported.size < 4) {
+        const missingCount = 4 - cornerSupported.size;
+        const msg = `Incomplete flush support on Panel ${pLabel}: ${missingCount} corner(s) missing Insertion w/ Hole brace.`;
+        issues.push({ kind: 'incomplete_corners', detail: msg });
+        warnings.push(msg);
+      }
+    }
+
+    if (issues.length > 0) {
+      flushIssuesByPanelId.set(panel.id, issues);
+    }
+  }
+
   return {
     warnings: [...new Set(warnings)],
     collidingPanelIds,
     bracePanelCollisions,
     slotBlockedById,
+    flushIssuesByPanelId,
   };
 }

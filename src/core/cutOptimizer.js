@@ -384,6 +384,7 @@ function commitPlacement(bin, placement, panel) {
     cutU: panel.cutU,
     cutV: panel.cutV,
     rotated: placement.rotated,
+    screwHoles: Array.isArray(panel.screwHoles) ? panel.screwHoles.map((h) => ({ ...h })) : [],
   });
 }
 
@@ -423,8 +424,15 @@ export function getMaterialGroupKey(panel) {
   }
 
   // Strip trailing "(12 mm)" suffix from preset names so custom thickness overrides stay clean
-  const cleanMaterial = rawName.replace(/\s*\(\s*\d+(?:\.\d+)?\s*mm\s*\)\s*$/i, '').trim() || rawName;
-  const key = `${cleanMaterial}|${thickness === null ? 'unassigned' : thickness}`;
+  const baseMaterial = rawName.replace(/\s*\(\s*\d+(?:\.\d+)?\s*mm\s*\)\s*$/i, '').trim() || rawName;
+  const colorLabel = panel?.colorLabel ? String(panel.colorLabel).trim() : '';
+  const customHex = panel?.customColorHex ? String(panel.customColorHex).trim().toUpperCase() : '';
+  const cleanMaterial = colorLabel
+    ? `${baseMaterial} (${colorLabel})`
+    : customHex
+      ? `${baseMaterial} (${customHex})`
+      : baseMaterial;
+  const key = `${cleanMaterial}${customHex ? `|${customHex}` : ''}|${thickness === null ? 'unassigned' : thickness}`;
   const isUnassigned = thickness === null;
   const groupLabel =
     thickness !== null
@@ -652,12 +660,37 @@ const MOUNT_PREVIEW_STYLE = {
 };
 
 /**
+ * Map a placement's local screw holes [0..cutU, 0..cutV] into sheet coordinates,
+ * accurately preserving 90° rotation when the nester rotated the panel.
+ */
+function mapPlacementHoles(pl) {
+  if (!Array.isArray(pl?.screwHoles) || pl.screwHoles.length === 0) return [];
+  return pl.screwHoles.map((h) => {
+    const cx = pl.rotated ? round2(pl.x + h.v) : round2(pl.x + h.u);
+    const cy = pl.rotated ? round2(pl.y + (pl.cutU - h.u)) : round2(pl.y + h.v);
+    return {
+      cx,
+      cy,
+      r: round2((Number(h.diameter) || 5.5) / 2),
+      diameter: Number(h.diameter) || 5.5,
+      thread: h.thread || 'M5',
+      sourceJoint: h.sourceJoint || '',
+    };
+  });
+}
+
+/**
  * Render one nested sheet as an SVG string.
  * - mode === 'laser': true-scale millimeter SVG (`width="600mm" height="900mm"`),
- *   0.1mm red (#ff0000) vector cut paths, blue (#0000ff) engrave labels.
- * - mode === 'preview': responsive dark-theme inline SVG for the BOM UI.
+ *   0.1mm red (#ff0000) vector cut paths (inner screw holes cut first, then outer perimeters),
+ *   blue (#0000ff) engrave labels.
+ * - mode === 'preview': responsive light-theme inline SVG for the BOM UI.
  */
-export function buildSheetSVG(sheet, groupMeta = {}, { mode = 'laser' } = {}) {
+export function buildSheetSVG(
+  sheet,
+  groupMeta = {},
+  { mode = 'laser', includeScrewHoles = true } = {}
+) {
   const W = sheet.width;
   const H = sheet.height;
   const isLaser = mode === 'laser';
@@ -670,13 +703,31 @@ export function buildSheetSVG(sheet, groupMeta = {}, { mode = 'laser' } = {}) {
   const lines = [`<svg ${headerAttrs}>`];
 
   if (isLaser) {
-    const title = `${groupMeta.groupLabel || 'Sheet'} — Sheet ${sheet.sheetIndex} (${W}x${H} mm, kerf ${sheet.kerf} mm)`;
+    const holeSuffix = includeScrewHoles ? ', with screw holes' : '';
+    const title = `${groupMeta.groupLabel || 'Sheet'} — Sheet ${sheet.sheetIndex} (${W}x${H} mm, kerf ${sheet.kerf} mm${holeSuffix})`;
     lines.push(`  <title>${escapeXml(title)}</title>`);
     lines.push(`  <g id="sheet-boundary" fill="none">`);
     lines.push(
       `    <rect x="0" y="0" width="${W}" height="${H}" stroke="#94a3b8" stroke-width="0.25" stroke-dasharray="4 3" />`
     );
     lines.push(`  </g>`);
+
+    // Laser best practice: cut internal screw holes FIRST before outer perimeter rectangles
+    if (includeScrewHoles) {
+      const holeLines = [];
+      for (const pl of sheet.placements) {
+        for (const h of mapPlacementHoles(pl)) {
+          holeLines.push(
+            `    <circle cx="${h.cx}" cy="${h.cy}" r="${h.r}" data-panel="${escapeXml(pl.tag)}" data-thread="${escapeXml(h.thread)}" data-dia="${h.diameter}" />`
+          );
+        }
+      }
+      if (holeLines.length > 0) {
+        lines.push(`  <g id="cut-screw-holes" fill="none" stroke="#ff0000" stroke-width="0.1">`);
+        lines.push(...holeLines);
+        lines.push(`  </g>`);
+      }
+    }
 
     lines.push(`  <g id="cut-paths" fill="none" stroke="#ff0000" stroke-width="0.1">`);
     for (const pl of sheet.placements) {
@@ -729,6 +780,14 @@ export function buildSheetSVG(sheet, groupMeta = {}, { mode = 'laser' } = {}) {
       lines.push(
         `  <rect x="${pl.x}" y="${pl.y}" width="${pl.width}" height="${pl.height}" fill="${st.fill}" stroke="${st.stroke}" stroke-width="2" />`
       );
+      if (includeScrewHoles) {
+        for (const h of mapPlacementHoles(pl)) {
+          const visR = Math.max(h.r, 3.2);
+          lines.push(
+            `  <circle cx="${h.cx}" cy="${h.cy}" r="${visR}" fill="#ffffff" stroke="#dc2626" stroke-width="1.6"><title>${escapeXml(pl.tag)} · Ø${h.diameter} mm (${h.thread})</title></circle>`
+          );
+        }
+      }
       lines.push(
         `  <text x="${cx}" y="${round2(cy - subFont * 0.65)}" fill="#111111" font-family="Helvetica Neue, Helvetica, sans-serif" font-weight="700" font-size="${fontSize}" text-anchor="middle" dominant-baseline="central">${escapeXml(pl.tag)}${rotBadge}</text>`
       );
@@ -748,10 +807,10 @@ export function buildSheetSVG(sheet, groupMeta = {}, { mode = 'laser' } = {}) {
  * Export all sheets in a material/thickness group stacked vertically in a single
  * true-scale millimeter laser-ready SVG document.
  */
-export function buildGroupLaserSVG(group, { sheetGap = 20 } = {}) {
+export function buildGroupLaserSVG(group, { sheetGap = 20, includeScrewHoles = true } = {}) {
   if (!group?.sheets?.length) return '';
   if (group.sheets.length === 1) {
-    return buildSheetSVG(group.sheets[0], group, { mode: 'laser' });
+    return buildSheetSVG(group.sheets[0], group, { mode: 'laser', includeScrewHoles });
   }
 
   const W = group.sheetWidth;
@@ -760,7 +819,7 @@ export function buildGroupLaserSVG(group, { sheetGap = 20 } = {}) {
 
   const lines = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${totalH}mm" viewBox="0 0 ${W} ${totalH}">`,
-    `  <title>${escapeXml(group.groupLabel)} — ${group.sheets.length} sheets (${W}x${H} mm)</title>`,
+    `  <title>${escapeXml(group.groupLabel)} — ${group.sheets.length} sheets (${W}x${H} mm${includeScrewHoles ? ', with screw holes' : ''})</title>`,
   ];
 
   group.sheets.forEach((sheet, idx) => {
@@ -769,6 +828,21 @@ export function buildGroupLaserSVG(group, { sheetGap = 20 } = {}) {
     lines.push(
       `    <rect x="0" y="0" width="${W}" height="${H}" fill="none" stroke="#94a3b8" stroke-width="0.25" stroke-dasharray="4 3" />`
     );
+    if (includeScrewHoles) {
+      const holeLines = [];
+      for (const pl of sheet.placements) {
+        for (const h of mapPlacementHoles(pl)) {
+          holeLines.push(
+            `      <circle cx="${h.cx}" cy="${h.cy}" r="${h.r}" data-panel="${escapeXml(pl.tag)}" data-thread="${escapeXml(h.thread)}" data-dia="${h.diameter}" />`
+          );
+        }
+      }
+      if (holeLines.length > 0) {
+        lines.push(`    <g id="cut-screw-holes-${sheet.sheetIndex}" fill="none" stroke="#ff0000" stroke-width="0.1">`);
+        lines.push(...holeLines);
+        lines.push(`    </g>`);
+      }
+    }
     lines.push(`    <g fill="none" stroke="#ff0000" stroke-width="0.1">`);
     for (const pl of sheet.placements) {
       lines.push(

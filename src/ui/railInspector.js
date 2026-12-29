@@ -1,4 +1,6 @@
 // src/ui/railInspector.js
+import { attachFloatingResizer } from './floatingResize.js';
+
 const PIN_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.5 2.5H10.5L10 6.5L12 8.5V10H8.75V14H7.25V10H4V8.5L6 6.5L5.5 2.5Z" fill="currentColor"/></svg>`;
 
 function avoidBottomLeftOverlap(el) {
@@ -38,12 +40,13 @@ function avoidBottomLeftOverlap(el) {
 
 export function mountRailInspector(
   parentEl,
-  { onSelectFullLine, onTrimRail, onMoveRails, onDeleteRails, onAddNodeOnRail, onPreviewRailCut, onPreviewNodeOnRail, onAddOpening, onDeleteOpening, onHoverOpening, onClose }
+  { onSelectFullLine, onSelectFloorLegs, onSetLegClearance, onTrimRail, onMoveRails, onDeleteRails, onAddNodeOnRail, onPreviewRailCut, onPreviewNodeOnRail, onAddOpening, onDeleteOpening, onHoverOpening, onClose }
 ) {
   const el = document.createElement('div');
   el.className = 'rail-insp';
   el.hidden = true;
   parentEl.appendChild(el);
+  const resizer = attachFloatingResizer(el, parentEl, { minW: 256, minH: 200 });
 
   const floatArrows = document.createElement('div');
   floatArrows.className = 'rail-float-arrows';
@@ -57,6 +60,7 @@ export function mountRailInspector(
   let pinnedRailIds = [];
   let lastArgs = null;
   let drag = null;
+  let trackDrag = null; // { kind: 'node' | 'cut', trackEl: HTMLElement }
 
   function syncCardChrome() {
     el.classList.toggle('is-collapsed', isCollapsed);
@@ -78,6 +82,7 @@ export function mountRailInspector(
     const input = el.querySelector('#ri-cut-len');
     const barKeep = el.querySelector('.ri-cut-keep');
     const barDrop = el.querySelector('.ri-cut-drop');
+    const handleEl = el.querySelector('.ri-cut-handle');
     const infoEl = el.querySelector('.ri-cut-info');
     if (!input || !barKeep || !barDrop || !infoEl) return;
 
@@ -95,6 +100,7 @@ export function mountRailInspector(
       barDrop.style.width = '0%';
       barKeep.style.order = '0';
       barDrop.style.order = '1';
+      if (handleEl) handleEl.style.display = 'none';
       infoEl.textContent = `Enter ${minLen}–${Math.max(minLen, Math.round((fullSpan - 1) * 10) / 10)} mm`;
       infoEl.classList.add('is-invalid');
       if (emit3D) onPreviewRailCut?.(null);
@@ -109,6 +115,10 @@ export function mountRailInspector(
     barDrop.style.width = `${100 - keepPct}%`;
     barKeep.style.order = keepIsEnd ? '1' : '0';
     barDrop.style.order = keepIsEnd ? '0' : '1';
+    if (handleEl) {
+      handleEl.style.display = '';
+      handleEl.style.left = `${keepIsEnd ? 100 - keepPct : keepPct}%`;
+    }
 
     infoEl.classList.remove('is-invalid');
     infoEl.innerHTML = keepIsEnd
@@ -155,9 +165,61 @@ export function mountRailInspector(
     }
   }
 
+  function applyTrackPointer(kind, trackEl, clientX, altKey = false) {
+    if (!stateSnap || stateSnap.edgeIds.length !== 1) return;
+    const rect = trackEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const { fullSpan, minLen } = stateSnap;
+
+    if (kind === 'node') {
+      const inp = el.querySelector('#ri-node-offset');
+      if (!inp) return;
+      const baseStep = Number(inp.step) || 10;
+      const step = altKey ? 1 : baseStep;
+      const minV = 5;
+      const maxV = Math.max(5, Math.round((fullSpan - 5) * 10) / 10);
+      let val = ratio * fullSpan;
+      val = Math.round(val / step) * step;
+      val = Math.max(minV, Math.min(maxV, Math.round(val * 10) / 10));
+      inp.value = String(val);
+      syncNodePreview(true);
+    } else if (kind === 'cut') {
+      const inp = el.querySelector('#ri-cut-len');
+      if (!inp) return;
+      const baseStep = Number(inp.step) || 10;
+      const step = altKey ? 1 : baseStep;
+      const maxV = Math.max(minLen, Math.round((fullSpan - 1) * 10) / 10);
+      const effRatio = activeCutSide === 'end' ? 1 - ratio : ratio;
+      let val = effRatio * fullSpan;
+      val = Math.round(val / step) * step;
+      val = Math.max(minLen, Math.min(maxV, Math.round(val * 10) / 10));
+      inp.value = String(val);
+      syncCutPreview(true);
+    }
+  }
+
   el.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
-    if (e.button !== 0 || !e.target.closest('.ri-head') || e.target.closest('button')) return;
+    if (e.button !== 0) return;
+
+    const nodeTrack = e.target.closest('.ri-node-track');
+    if (nodeTrack && stateSnap?.edgeIds.length === 1) {
+      e.preventDefault();
+      trackDrag = { kind: 'node', trackEl: nodeTrack };
+      applyTrackPointer('node', nodeTrack, e.clientX, e.altKey);
+      return;
+    }
+
+    const cutBar = e.target.closest('.ri-cut-bar');
+    if (cutBar && stateSnap?.edgeIds.length === 1) {
+      e.preventDefault();
+      trackDrag = { kind: 'cut', trackEl: cutBar };
+      applyTrackPointer('cut', cutBar, e.clientX, e.altKey);
+      return;
+    }
+
+    if (!e.target.closest('.ri-head') || e.target.closest('button')) return;
     const pRect = parentEl.getBoundingClientRect();
     const rect = el.getBoundingClientRect();
     e.preventDefault();
@@ -170,6 +232,7 @@ export function mountRailInspector(
 
   el.addEventListener('pointerup', (e) => {
     drag = null;
+    trackDrag = null;
     e.stopPropagation();
   });
   el.addEventListener('dblclick', (e) => {
@@ -179,9 +242,20 @@ export function mountRailInspector(
       syncCardChrome();
     }
   });
-  el.addEventListener('keydown', (e) => e.stopPropagation());
+  el.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && e.target.id === 'ri-leg-clearance') {
+      e.preventDefault();
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val >= 0) onSetLegClearance?.(val);
+    }
+  });
 
   window.addEventListener('pointermove', (e) => {
+    if (trackDrag) {
+      applyTrackPointer(trackDrag.kind, trackDrag.trackEl, e.clientX, e.altKey);
+      return;
+    }
     if (!drag) return;
     const pRect = parentEl.getBoundingClientRect();
     const rect = el.getBoundingClientRect();
@@ -190,7 +264,10 @@ export function mountRailInspector(
     el.style.top = `${Math.max(pad, Math.min(pRect.height - rect.height - pad, e.clientY - pRect.top - drag.offsetY))}px`;
   });
 
-  window.addEventListener('pointerup', () => { drag = null; });
+  window.addEventListener('pointerup', () => {
+    drag = null;
+    trackDrag = null;
+  });
 
  el.addEventListener('mouseover', (e) => {
     if (!stateSnap) return;
@@ -288,6 +365,31 @@ export function mountRailInspector(
       onSelectFullLine?.(stateSnap.edgeIds[0]);
       return;
     }
+    if (e.target.closest('[data-ri-sel-legs]')) {
+      onPreviewRailCut?.(null);
+      onSelectFloorLegs?.();
+      return;
+    }
+    if (e.target.closest('[data-ri-apply-legs]')) {
+      const val = Number(el.querySelector('#ri-leg-clearance')?.value);
+      if (Number.isFinite(val) && val >= 0) {
+        onPreviewRailCut?.(null);
+        onSetLegClearance?.(val);
+      }
+      return;
+    }
+    const legStepBtn = e.target.closest('[data-ri-leg-step]');
+    if (legStepBtn) {
+      const delta = Number(legStepBtn.dataset.riLegStep) || 0;
+      const cur = Number(el.querySelector('#ri-leg-clearance')?.value) || 0;
+      const minP = stateSnap.minLen || 20;
+      let next = cur + delta;
+      if (cur === 0 && delta > 0) next = Math.max(minP, delta);
+      else if (next < minP) next = 0;
+      onPreviewRailCut?.(null);
+      onSetLegClearance?.(next);
+      return;
+    }
     const trimBtn = e.target.closest('[data-trim]');
     if (trimBtn) {
       const len = Number(el.querySelector('#ri-cut-len')?.value);
@@ -347,7 +449,7 @@ export function mountRailInspector(
 
   function update(args) {
     lastArgs = args;
-    const { topology, selectedRailIds = [], openings = [], getOpenings, snapMm = 10 } = args;
+    const { topology, selectedRailIds = [], openings = [], getOpenings, legInfo = null, snapMm = 10 } = args;
 
     let targetIds = selectedRailIds;
     if (isPinned) {
@@ -402,27 +504,49 @@ export function mountRailInspector(
 
     stateSnap = { edgeIds: edges.map((e) => e.id), axis: ax, uAx, vAx, fullSpan, minLen, openings: effOpenings };
 
+    const isVerticalPost = edges.every((e) => e.axis === 'y');
+    const floorLegsHtml =
+      isVerticalPost && legInfo && legInfo.columnLegEdgeIds.length > 0
+        ? `
+        <div class="ri-zone ri-zone-legs">
+          <div class="ri-row" style="margin-bottom:4px;">
+            <span><strong>All Floor Legs (${legInfo.columnLegEdgeIds.length})</strong>${legInfo.unevenLegCount > 0 ? ` · <span style="color:#d93829;font-weight:700;">${legInfo.unevenLegCount} uneven</span>` : ''}</span>
+            <button type="button" class="ri-btn" style="flex:0 0 auto; padding:2px 6px;" data-ri-sel-legs="1">Select All</button>
+          </div>
+          <div class="ri-row" style="margin-bottom:5px;">
+            <span>Leg clearance (mm)</span>
+            <input id="ri-leg-clearance" type="number" min="0" max="2000" step="${stepVal}" value="${Math.round(legInfo.legClearanceMm * 10) / 10}" />
+          </div>
+          <div class="ri-btn-row" style="margin-bottom:0;">
+            <button type="button" class="ri-btn" data-ri-leg-step="-${stepVal}" title="Shorten / cut all legs">−${stepVal}</button>
+            <button type="button" class="ri-btn" data-ri-leg-step="${stepVal}" title="Elevate all legs">+${stepVal}</button>
+            <button type="button" class="ri-btn primary" data-ri-apply-legs="1">${legInfo.unevenLegCount > 0 ? 'Level & Set' : 'Set All Legs'}</button>
+          </div>
+        </div>`
+        : '';
+
     const openListHtml =
       effOpenings.length > 0
         ? `
-        <div class="ri-divider"></div>
-        <div class="ri-row" style="margin-bottom:4px;">
-          <span>Framed Openings (${effOpenings.filter((o) => !o.hasPanel).length} open)</span>
-        </div>
-        <div class="ri-openings-list">
-          ${effOpenings
-            .map((op) =>
-              op.hasPanel
-                ? `<button type="button" class="ri-btn del ri-open-btn" data-ri-del-opening="${op.key}">
-                    <span>− Panel ${op.panelLabel}</span>
-                    <span class="ri-open-sub">${op.clearText}</span>
-                  </button>`
-                : `<button type="button" class="ri-btn add ri-open-btn" data-ri-add-opening="${op.key}">
-                    <span>+ ${op.label}</span>
-                    <span class="ri-open-sub">${op.clearText}</span>
-                  </button>`
-            )
-            .join('')}
+        <div class="ri-zone ri-zone-openings">
+          <div class="ri-row" style="margin-bottom:5px;">
+            <span><strong>Framed Openings</strong> (${effOpenings.filter((o) => !o.hasPanel).length} open)</span>
+          </div>
+          <div class="ri-openings-list">
+            ${effOpenings
+              .map((op) =>
+                op.hasPanel
+                  ? `<button type="button" class="ri-btn del ri-open-btn" data-ri-del-opening="${op.key}">
+                      <span>− Panel ${op.panelLabel}</span>
+                      <span class="ri-open-sub">${op.clearText}</span>
+                    </button>`
+                  : `<button type="button" class="ri-btn add ri-open-btn" data-ri-add-opening="${op.key}">
+                      <span>+ ${op.label}</span>
+                      <span class="ri-open-sub">${op.clearText}</span>
+                    </button>`
+              )
+              .join('')}
+          </div>
         </div>`
         : '';
 
@@ -439,57 +563,70 @@ export function mountRailInspector(
         </div>
       </div>
       <div class="ri-body">
-        <div class="ri-row">
-          <span>Length: <strong>${totalLen} mm</strong>${spanNote}</span>
-          ${edges.length === 1 ? `<button type="button" class="ri-btn primary" style="flex:0 0 auto" data-full-line="1">Full Line</button>` : `<span style="color:var(--green-ink); font-weight:700;">Full line</span>`}
+        <div class="ri-zone ri-zone-cut">
+          <div class="ri-row">
+            <span>Length: <strong>${totalLen} mm</strong>${spanNote}</span>
+            ${edges.length === 1 ? `<button type="button" class="ri-btn primary" style="flex:0 0 auto" data-full-line="1">Full Line</button>` : `<span style="color:var(--green-ink); font-weight:700;">Full line</span>`}
+          </div>
+          ${edges.length === 1 ? `
+            <div class="ri-row">
+              <span>Cut to (mm)</span>
+              <input id="ri-cut-len" type="number" min="${minLen}" max="${Math.max(minLen, fullSpan - 1)}" step="${stepVal}" value="${defaultCut}" />
+            </div>
+            <div class="ri-cut-preview">
+              <div class="ri-cut-bar">
+                <div class="ri-cut-keep"></div>
+                <div class="ri-cut-drop"></div>
+                <div class="ri-cut-handle" title="Drag cut line"></div>
+              </div>
+              <div class="ri-cut-info"></div>
+            </div>
+            <div class="ri-btn-row" style="margin-bottom:0;">
+              <button type="button" class="ri-btn" data-trim="start">Keep −${axUp}</button>
+              <button type="button" class="ri-btn" data-trim="end">Keep +${axUp}</button>
+            </div>
+          ` : ''}
         </div>
         ${edges.length === 1 ? `
-          <div class="ri-row">
-            <span>Cut to (mm)</span>
-            <input id="ri-cut-len" type="number" min="${minLen}" max="${Math.max(minLen, fullSpan - 1)}" step="${stepVal}" value="${defaultCut}" />
-          </div>
-          <div class="ri-cut-preview">
-            <div class="ri-cut-bar">
-              <div class="ri-cut-keep"></div>
-              <div class="ri-cut-drop"></div>
+          <div class="ri-zone ri-zone-node">
+            <div class="ri-row">
+              <span>Add node (from −${axUp})</span>
+              <input id="ri-node-offset" type="number" min="5" max="${Math.max(5, Math.round((fullSpan - 5) * 10) / 10)}" step="${stepVal}" value="${Math.round((fullSpan / 2) * 10) / 10}" />
             </div>
-            <div class="ri-cut-info"></div>
-          </div>
-          <div class="ri-btn-row">
-            <button type="button" class="ri-btn" data-trim="start">Keep −${axUp}</button>
-            <button type="button" class="ri-btn" data-trim="end">Keep +${axUp}</button>
-          </div>
-          <div class="ri-divider"></div>
-          <div class="ri-row">
-            <span>Add node (from −${axUp})</span>
-            <input id="ri-node-offset" type="number" min="5" max="${Math.max(5, Math.round((fullSpan - 5) * 10) / 10)}" step="${stepVal}" value="${Math.round((fullSpan / 2) * 10) / 10}" />
-          </div>
-          <div class="ri-node-preview">
-            <div class="ri-node-track">
-              <div class="ri-node-fill"></div>
-              <div class="ri-node-dot"></div>
+            <div class="ri-node-preview">
+              <div class="ri-node-track">
+                <div class="ri-node-fill"></div>
+                <div class="ri-node-dot"></div>
+              </div>
+              <div class="ri-node-info"></div>
             </div>
-            <div class="ri-node-info"></div>
-          </div>
-          <div class="ri-btn-row">
-            <button type="button" class="ri-btn" data-node-mid="1">Mid (${Math.round((fullSpan / 2) * 10) / 10})</button>
-            <button type="button" class="ri-btn primary" data-add-node="1">+ Add Node</button>
+            <div class="ri-btn-row" style="margin-bottom:0;">
+              <button type="button" class="ri-btn" data-node-mid="1">Mid (${Math.round((fullSpan / 2) * 10) / 10})</button>
+              <button type="button" class="ri-btn primary" data-add-node="1">+ Add Node</button>
+            </div>
           </div>
         ` : ''}
-        <div class="ri-row">
-          <span>Move step (mm)</span>
-          <input id="ri-move-step" type="number" min="1" step="5" value="${stepVal}" />
+        <div class="ri-zone ri-zone-move">
+          <div class="ri-row">
+            <span>Move step (mm)</span>
+            <input id="ri-move-step" type="number" min="1" step="5" value="${stepVal}" />
+          </div>
+          <div class="ri-btn-row" style="margin-bottom:0;">
+            <button type="button" class="ri-btn" data-move-axis="${uAx}" data-move-sign="-1">−${uAx.toUpperCase()}</button>
+            <button type="button" class="ri-btn" data-move-axis="${uAx}" data-move-sign="1">+${uAx.toUpperCase()}</button>
+            <button type="button" class="ri-btn" data-move-axis="${vAx}" data-move-sign="-1">−${vAx.toUpperCase()}</button>
+            <button type="button" class="ri-btn" data-move-axis="${vAx}" data-move-sign="1">+${vAx.toUpperCase()}</button>
+          </div>
         </div>
-        <div class="ri-btn-row">
-          <button type="button" class="ri-btn" data-move-axis="${uAx}" data-move-sign="-1">−${uAx.toUpperCase()}</button>
-          <button type="button" class="ri-btn" data-move-axis="${uAx}" data-move-sign="1">+${uAx.toUpperCase()}</button>
-          <button type="button" class="ri-btn" data-move-axis="${vAx}" data-move-sign="-1">−${vAx.toUpperCase()}</button>
-          <button type="button" class="ri-btn" data-move-axis="${vAx}" data-move-sign="1">+${vAx.toUpperCase()}</button>
-        </div>
+        ${floorLegsHtml}
         ${openListHtml}
-        <button type="button" class="ri-btn del" style="width:100%" data-ri-del="1">Delete Selected Rail${edges.length > 1 ? 's' : ''}</button>
+        <div class="ri-zone ri-zone-danger">
+          <button type="button" class="ri-btn del" style="width:100%" data-ri-del="1">Delete Selected Rail${edges.length > 1 ? 's' : ''}</button>
+        </div>
       </div>
     `;
+
+    resizer.ensureHandles();
 
     floatArrows.innerHTML = `
       <button type="button" class="rfa-btn" data-fmove-axis="${uAx}" data-fmove-sign="-1" title="Move −${uAx.toUpperCase()}">−${uAx.toUpperCase()}</button>

@@ -258,7 +258,7 @@ export function mountDragDeltaHud(parentEl, { onCommit, onLiveInput, onDismiss }
         <span class="ddh-unit">mm</span>
         <button type="button" id="ddh-apply" class="ddh-apply">Move</button>
       </div>
-      <div class="ddh-hint">Type distance + Enter · Esc close</div>
+      <div class="ddh-hint">Type or scroll · Enter apply · Esc close</div>
     `;
     placeNear(clientX, clientY);
 

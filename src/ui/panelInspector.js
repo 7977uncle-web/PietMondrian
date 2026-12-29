@@ -1,6 +1,13 @@
 // src/ui/panelInspector.js
+import { attachFloatingResizer } from './floatingResize.js';
 import {
   PANEL_MATERIALS,
+  ACRYLIC_COLOR_PRESETS,
+  FLUSH_SIDES,
+  normalizeHexColor,
+  getAcrylicColorLabel,
+  getPanelSideLabel,
+  computeFlushArmGeometry,
   calculatePanelCut,
   resolveOverlayLayouts,
   getMaxSlotThickness,
@@ -63,12 +70,25 @@ function avoidBottomLeftOverlap(el) {
 
 export function mountPanelInspector(
   parentEl,
-  { onSetMaterial, onSetMount, onMergeOverlay, onDeletePanel, onClose }
+  {
+    onSetMaterial,
+    onSetMount,
+    onSetFlushMethod,
+    onSelectArm,
+    onMoveArm,
+    onDeleteArm,
+    onAddArm,
+    onSetArmScrewed,
+    onMergeOverlay,
+    onDeletePanel,
+    onClose,
+  }
 ) {
   const el = document.createElement('div');
   el.className = 'panel-insp';
   el.hidden = true;
   parentEl.appendChild(el);
+  const resizer = attachFloatingResizer(el, parentEl, { minW: 248, minH: 180 });
 
   let currentPanelId = null;
   let isCollapsed = false;
@@ -171,6 +191,37 @@ export function mountPanelInspector(
       onMergeOverlay?.(currentPanelId, mergeBtn.dataset.mergeOverlay);
       return;
     }
+    const swatchBtn = e.target.closest('[data-pi-swatch]');
+    if (swatchBtn) {
+      const norm = normalizeHexColor(swatchBtn.dataset.piSwatch);
+      if (norm) onSetMaterial?.(currentPanelId, { colorHex: norm });
+      return;
+    }
+    const addArmBtn = e.target.closest('[data-pi-add-arm]');
+    if (addArmBtn) {
+      onAddArm?.(currentPanelId, addArmBtn.dataset.piAddArm);
+      return;
+    }
+    const selArmBtn = e.target.closest('[data-pi-sel-arm]');
+    if (selArmBtn) {
+      onSelectArm?.(currentPanelId, selArmBtn.dataset.piSelArm);
+      return;
+    }
+    const nudgeBtn = e.target.closest('[data-pi-arm-nudge]');
+    if (nudgeBtn && lastArgs?.selectedArm?.armId) {
+      const delta = Number(nudgeBtn.dataset.piArmNudge);
+      if (Number.isFinite(delta)) onMoveArm?.(currentPanelId, lastArgs.selectedArm.armId, { deltaMm: delta });
+      return;
+    }
+    if (e.target.closest('[data-pi-arm-center]') && lastArgs?.selectedArm?.armId) {
+      onMoveArm?.(currentPanelId, lastArgs.selectedArm.armId, { center: true });
+      return;
+    }
+    const delArmBtn = e.target.closest('[data-pi-del-arm]');
+    if (delArmBtn) {
+      onDeleteArm?.(currentPanelId, delArmBtn.dataset.piDelArm);
+      return;
+    }
     if (e.target.closest('[data-pi-delete]')) {
       onDeletePanel?.(currentPanelId);
     }
@@ -185,6 +236,34 @@ export function mountPanelInspector(
       if (Number.isFinite(t) && t >= 1) onSetMaterial?.(currentPanelId, { thickness: t });
     } else if (e.target.id === 'pi-mount') {
       onSetMount?.(currentPanelId, e.target.value);
+    } else if (e.target.id === 'pi-flush-method') {
+      onSetFlushMethod?.(currentPanelId, e.target.value);
+    } else if (e.target.id === 'pi-arm-screwed' && lastArgs?.selectedArm?.armId) {
+      onSetArmScrewed?.(currentPanelId, lastArgs.selectedArm.armId, e.target.value === '1');
+    } else if (e.target.id === 'pi-color-picker') {
+      const norm = normalizeHexColor(e.target.value);
+      if (norm) onSetMaterial?.(currentPanelId, { colorHex: norm });
+    } else if (e.target.id === 'pi-color-hex') {
+      const norm = normalizeHexColor(e.target.value);
+      if (norm) onSetMaterial?.(currentPanelId, { colorHex: norm });
+    }
+  });
+
+  el.addEventListener('input', (e) => {
+    if (e.target.id === 'pi-color-picker') {
+      const norm = normalizeHexColor(e.target.value);
+      if (!norm) return;
+      const sw = el.querySelector('.acrylic-picker-swatch');
+      if (sw) sw.style.background = norm;
+      const hexEl = el.querySelector('#pi-color-hex');
+      if (hexEl && document.activeElement !== hexEl) hexEl.value = norm;
+    }
+  });
+
+  el.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && e.target.id === 'pi-color-hex') {
+      e.target.blur();
     }
   });
 
@@ -193,6 +272,7 @@ export function mountPanelInspector(
     const {
       topology,
       selectedPanelId,
+      selectedArm = null,
       mergeableOverlays = [],
       getMergeableOverlays,
       overlayAllowed = true,
@@ -204,7 +284,7 @@ export function mountPanelInspector(
       clearance = 1,
     } = args;
 
-    let targetId = selectedPanelId || null;
+    let targetId = selectedPanelId || selectedArm?.panelId || null;
     if (isPinned) {
       if (selectedPanelId) pinnedPanelId = selectedPanelId;
       targetId = pinnedPanelId;
@@ -235,6 +315,18 @@ export function mountPanelInspector(
     const slotReason = effSlotReason || (cut.thickness > maxSlot + 0.01 ? `max ${maxSlot}mm` : '');
     const slotDisabled = Boolean(slotReason);
     const clashes = (validation?.bracePanelCollisions || []).filter((c) => c.panelId === panel.id);
+    const flushIssues = validation?.flushIssuesByPanelId?.get(panel.id) || [];
+    const flushMethod = panel.flushMethod || 'insertion_holed';
+    const isArmMethod = panel.mount === 'flush' && (flushMethod === 'arm_screwed' || flushMethod === 'arm_screwless');
+    const arms = isArmMethod && Array.isArray(panel.flushArms) ? panel.flushArms : [];
+    const activeArm =
+      selectedArm && selectedArm.panelId === panel.id
+        ? arms.find((a) => a.id === selectedArm.armId) || null
+        : null;
+    const activeArmGeom = activeArm ? computeFlushArmGeometry(panel, activeArm, topology) : null;
+    const missingArmSides = isArmMethod
+      ? FLUSH_SIDES.filter((s) => !arms.some((a) => a.side === s))
+      : [];
 
     el.innerHTML = `
       <div class="pi-head" title="Drag to move · Double-click to shrink/expand">
@@ -249,42 +341,150 @@ export function mountPanelInspector(
         </div>
       </div>
       <div class="pi-body">
-        <div class="pi-cut">
-          Cut: ${cut.cutU} × ${cut.cutV} × ${cut.thickness} mm
-          ${panel.mount === 'overlay' ? `<br/>Mounting rails: ${cut.claimedRails}/4` : ''}
+        <div class="pi-zone pi-zone-cut">
+          <div class="pi-cut">
+            Cut: ${cut.cutU} × ${cut.cutV} × ${cut.thickness} mm
+            ${panel.mount === 'overlay' ? `<br/>Mounting rails: ${cut.claimedRails}/4` : ''}
+          </div>
+          ${clashes.length > 0 ? `<div class="pi-warn">${clashes.length} brace clash(es) — use Auto-Fix or switch corners to Insertion.</div>` : ''}
+          ${flushIssues.map((iss) => `<div class="pi-warn">${iss.detail}</div>`).join('')}
         </div>
-        ${clashes.length > 0 ? `<div class="pi-warn">${clashes.length} brace clash(es) — use Auto-Fix or switch corners to Insertion.</div>` : ''}
-        <div class="pi-row">
-          <span>Material</span>
-          <select id="pi-mat">${buildMaterialOptions(cut.materialId)}</select>
+        <div class="pi-zone pi-zone-material">
+          <div class="pi-row">
+            <span>Material</span>
+            <select id="pi-mat">${buildMaterialOptions(cut.materialId)}</select>
+          </div>
+          ${
+            cut.category === 'acrylic'
+              ? (() => {
+                  const curHex = normalizeHexColor(cut.colorHex) || '#BAE6FD';
+                  const cLabel = getAcrylicColorLabel(curHex);
+                  return `
+                    <div class="acrylic-color-box is-inspector">
+                      <div class="acrylic-color-head">
+                        <span class="acrylic-color-lbl">Acrylic Colour</span>
+                        <div class="acrylic-color-inputs">
+                          <label class="acrylic-picker-wrap" title="Pick custom colour">
+                            <input type="color" id="pi-color-picker" class="acrylic-color-native" value="${curHex}" />
+                            <span class="acrylic-picker-swatch" style="background:${curHex}"></span>
+                          </label>
+                          <input
+                            type="text"
+                            id="pi-color-hex"
+                            class="acrylic-hex-input"
+                            value="${curHex}"
+                            maxlength="7"
+                            spellcheck="false"
+                            aria-label="Acrylic hex colour code"
+                          />
+                          <span class="acrylic-color-name" title="${cLabel}">${cLabel}</span>
+                        </div>
+                      </div>
+                      <div class="acrylic-swatches">
+                        ${ACRYLIC_COLOR_PRESETS.map((c) => {
+                          const active = c.hex.toUpperCase() === curHex;
+                          const isLight = ['#BAE6FD', '#E2E8F0', '#F8FAFC', '#F2C94C'].includes(c.hex.toUpperCase());
+                          return `<button
+                            type="button"
+                            class="acrylic-swatch ${active ? 'active' : ''} ${isLight ? 'is-light' : ''}"
+                            data-pi-swatch="${c.hex}"
+                            style="background:${c.hex}"
+                            title="${c.name} (${c.hex})"
+                            aria-label="${c.name} ${c.hex}"
+                          ></button>`;
+                        }).join('')}
+                      </div>
+                    </div>
+                  `;
+                })()
+              : ''
+          }
+          <div class="pi-row" style="margin-bottom:0;">
+            <span>Thickness (mm)</span>
+            <input id="pi-thick" type="number" min="1" max="40" step="0.5" value="${cut.thickness}" />
+          </div>
         </div>
-        <div class="pi-row">
-          <span>Thickness (mm)</span>
-          <input id="pi-thick" type="number" min="1" max="40" step="0.5" value="${cut.thickness}" />
+        <div class="pi-zone pi-zone-mount">
+          <div class="pi-row"${panel.mount !== 'flush' && effMergeables.length === 0 ? ' style="margin-bottom:0;"' : ''}>
+            <span>Mount</span>
+            <select id="pi-mount">
+              <option value="slot" ${panel.mount === 'slot' ? 'selected' : ''} ${slotDisabled ? 'disabled' : ''}>
+                Slot ${slotDisabled ? `(${slotReason})` : ''}
+              </option>
+              <option value="flush" ${panel.mount === 'flush' ? 'selected' : ''}>Flush (Inside)</option>
+              <option value="overlay" ${panel.mount === 'overlay' ? 'selected' : ''} ${!effOverlayAllowed ? 'disabled' : ''}>
+                Overlay ${effOverlayAllowed ? '(Exterior)' : '(Exterior only)'}
+              </option>
+            </select>
+          </div>
+          ${
+            panel.mount === 'flush'
+              ? `
+            <div class="pi-row">
+              <span>Flush Hardware</span>
+              <select id="pi-flush-method">
+                <option value="insertion_holed" ${flushMethod === 'insertion_holed' ? 'selected' : ''}>Insertion w/ Hole</option>
+                <option value="arm_screwed" ${flushMethod === 'arm_screwed' ? 'selected' : ''}>Arms (Screw Hole)</option>
+                <option value="arm_screwless" ${flushMethod === 'arm_screwless' ? 'selected' : ''}>Arms (Screwless)</option>
+              </select>
+            </div>
+            ${
+              activeArm && activeArmGeom
+                ? `
+              <div class="pi-arm-card">
+                <div class="pi-arm-head">
+                  <strong>Arm · ${activeArmGeom.sideLabel}</strong>
+                  <span class="mono">${activeArmGeom.slideAxis.toUpperCase()} ${activeArmGeom.offsetFromLo} mm</span>
+                </div>
+                <div class="pi-row" style="margin-bottom:5px;">
+                  <span>Arm Type</span>
+                  <select id="pi-arm-screwed">
+                    <option value="1" ${activeArm.screwed ? 'selected' : ''}>Screw Hole</option>
+                    <option value="0" ${!activeArm.screwed ? 'selected' : ''}>Screwless</option>
+                  </select>
+                </div>
+                <div class="pi-arm-nudge-row">
+                  <button type="button" class="pi-mini-btn" data-pi-arm-nudge="-10">−10</button>
+                  <button type="button" class="pi-mini-btn" data-pi-arm-center="1">Center</button>
+                  <button type="button" class="pi-mini-btn" data-pi-arm-nudge="10">+10</button>
+                  <button type="button" class="pi-mini-btn danger" data-pi-del-arm="${activeArm.id}" title="Delete this arm (Del)">Delete</button>
+                </div>
+              </div>`
+                : isArmMethod
+                  ? `<div class="pi-arm-hint">Click any arm's white dot in 3D to move or delete it (${arms.length} active).</div>`
+                  : ''
+            }
+            ${
+              isArmMethod && missingArmSides.length > 0
+                ? `
+              <div class="pi-arm-missing">
+                ${missingArmSides
+                  .map(
+                    (side) =>
+                      `<button type="button" class="pi-mini-btn" data-pi-add-arm="${side}">+ Arm ${getPanelSideLabel(panel.axis, side)}</button>`
+                  )
+                  .join('')}
+              </div>`
+                : ''
+            }`
+              : ''
+          }
+          ${effMergeables.length > 0 ? `
+            <div class="pi-merge-wrap">
+              ${effMergeables
+                .map(
+                  (m) => `<button type="button" class="pi-btn merge" data-merge-overlay="${m.panelId}">Merge Overlay with Panel ${m.label}</button>`
+                )
+                .join('')}
+            </div>` : ''}
         </div>
-        <div class="pi-row">
-          <span>Mount</span>
-          <select id="pi-mount">
-            <option value="slot" ${panel.mount === 'slot' ? 'selected' : ''} ${slotDisabled ? 'disabled' : ''}>
-              Slot ${slotDisabled ? `(${slotReason})` : ''}
-            </option>
-            <option value="flush" ${panel.mount === 'flush' ? 'selected' : ''}>Flush (Inside)</option>
-            <option value="overlay" ${panel.mount === 'overlay' ? 'selected' : ''} ${!effOverlayAllowed ? 'disabled' : ''}>
-              Overlay ${effOverlayAllowed ? '(Exterior)' : '(Exterior only)'}
-            </option>
-          </select>
+        <div class="pi-zone pi-zone-danger">
+          <button type="button" class="pi-btn del" data-pi-delete="1">Hide / Delete Sheet</button>
         </div>
-        ${effMergeables.length > 0 ? `
-          <div class="pi-merge-wrap">
-            ${effMergeables
-              .map(
-                (m) => `<button type="button" class="pi-btn merge" data-merge-overlay="${m.panelId}">Merge Overlay with Panel ${m.label}</button>`
-              )
-              .join('')}
-          </div>` : ''}
-        <button type="button" class="pi-btn del" data-pi-delete="1">Hide / Delete Sheet</button>
       </div>
     `;
+
+    resizer.ensureHandles();
 
     el.hidden = false;
     syncCardChrome();

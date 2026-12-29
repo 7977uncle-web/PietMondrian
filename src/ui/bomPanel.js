@@ -12,6 +12,14 @@ import {
 } from '../core/bom.js';
 import { buildSheetSVG, buildGroupLaserSVG } from '../core/cutOptimizer.js';
 import { PANEL_MATERIALS } from '../core/panels.js';
+import {
+  CURRENCY_OPTIONS,
+  getPricing,
+  setCurrency,
+  setRailUnitPrice,
+  setSheetUnitPrice,
+  formatMoney,
+} from '../core/pricing.js';
 
 const TAG_PALETTE = [
   '#1d4ed8', // cobalt
@@ -270,11 +278,22 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
                     </div>`
                   : '';
 
+              const cur = bom.cost?.currency || '$';
+              const railUnit = grp.unitPricePerMeter || 0;
+              const railSub = grp.subtotal || 0;
               return `
                 <div class="bom-bar-group">
                   <div class="bom-bar-group-head">
                     <span class="bom-section-title">${escapeHtml(grp.profileLabel)} Profile — ${grp.barCount} Stock Bar${grp.barCount === 1 ? '' : 's'} @ ${grp.stockLength} mm</span>
-                    <span class="bom-section-sub">Usable ${grp.usableLength} mm · Yield ${grp.yieldPct}% · Waste ${grp.wastePct}% (${(grp.totalWasteMm / 1000).toFixed(2)} m)</span>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                      <span class="bom-section-sub">Usable ${grp.usableLength} mm · Yield ${grp.yieldPct}% · Waste ${grp.wastePct}% (${(grp.totalWasteMm / 1000).toFixed(2)} m)</span>
+                      <span class="bom-price-inline">
+                        <span class="unit-price-cur">${escapeHtml(cur)}</span>
+                        <input type="number" class="unit-price-input" data-rail-price-profile="${grp.profile}" min="0" step="0.5" placeholder="0.00" value="${railUnit > 0 ? railUnit : ''}" title="Rail cost per meter (${cur}/m)" />
+                        <span class="unit-price-unit">/m</span>
+                        ${railSub > 0 ? `<span class="bom-price-subtotal">= ${escapeHtml(formatMoney(railSub, cur))}</span>` : ''}
+                      </span>
+                    </div>
                   </div>
                   ${ovHtml}
                   ${barsHtml}
@@ -349,6 +368,14 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
           <input type="checkbox" data-opt-bool="allowRotation" ${opts.allowRotation ? 'checked' : ''} />
           Allow 90° rotation
         </label>
+        <button
+          type="button"
+          class="bom-btn ${opts.includeScrewHoles !== false ? 'primary' : ''}"
+          data-action="toggle-screw-holes"
+          title="Include exact corner joint screw holes (Ø5.5 / Ø6.5 mm) in 2D preview and Laser SVG export"
+        >
+          ⊙ Laser Screw Holes: ${opts.includeScrewHoles !== false ? 'ON' : 'OFF'} (${bom.panels.active.reduce((s, p) => s + (p.screwHoles?.length || 0), 0)})
+        </button>
       </div>
     `;
 
@@ -407,15 +434,19 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
               const gKey = escapeHtml(grp.groupKey);
               const sheetCards = grp.sheets
                 .map((sh) => {
-                  const svgPreview = buildSheetSVG(sh, grp, { mode: 'preview' });
+                  const svgPreview = buildSheetSVG(sh, grp, {
+                    mode: 'preview',
+                    includeScrewHoles: opts.includeScrewHoles !== false,
+                  });
+                  const sheetHoleCount = sh.placements.reduce((s, pl) => s + (pl.screwHoles?.length || 0), 0);
                   return `
                     <div class="bom-sheet-card">
                       <div class="bom-sheet-card-head">
                         <div>
                           <strong>Sheet #${sh.sheetIndex}</strong>
-                          <span class="mono muted" style="margin-left:6px;">${sh.placements.length} part${sh.placements.length === 1 ? '' : 's'} · ${sh.yieldPct}% yield</span>
+                          <span class="mono muted" style="margin-left:6px;">${sh.placements.length} part${sh.placements.length === 1 ? '' : 's'} · ${sh.yieldPct}% yield${sheetHoleCount > 0 ? ` · ${sheetHoleCount} hole${sheetHoleCount === 1 ? '' : 's'}` : ''}</span>
                         </div>
-                        <button type="button" class="bom-btn" data-dl-sheet-svg="${gIdx}:${sh.sheetIndex - 1}" title="Download true-scale ${sh.width}×${sh.height} mm laser-ready SVG">Laser SVG</button>
+                        <button type="button" class="bom-btn" data-dl-sheet-svg="${gIdx}:${sh.sheetIndex - 1}" title="Download true-scale ${sh.width}×${sh.height} mm laser-ready SVG${opts.includeScrewHoles !== false && sheetHoleCount > 0 ? ' (includes laser-cut screw holes)' : ''}">Laser SVG${opts.includeScrewHoles !== false && sheetHoleCount > 0 ? ' + Holes' : ''}</button>
                       </div>
                       <div class="bom-sheet-svg-wrap">${svgPreview}</div>
                     </div>`;
@@ -448,6 +479,12 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
                       <span>mm</span>
                       <button type="button" class="bom-chip ${grp.sheetWidth === 600 && grp.sheetHeight === 900 ? 'active' : ''}" data-group-preset="${gKey}" data-pw="600" data-ph="900">600×900</button>
                       <button type="button" class="bom-chip ${grp.sheetWidth === 1220 && grp.sheetHeight === 2440 ? 'active' : ''}" data-group-preset="${gKey}" data-pw="1220" data-ph="2440">1220×2440</button>
+                      <span class="bom-price-inline">
+                        <span class="unit-price-cur">${escapeHtml(bom.cost?.currency || '$')}</span>
+                        <input type="number" class="unit-price-input" data-sheet-price-group="${gKey}" min="0" step="0.5" placeholder="0.00" value="${grp.unitPricePerSheet > 0 ? grp.unitPricePerSheet : ''}" title="Cost per sheet (${bom.cost?.currency || '$'}/sheet)" />
+                        <span class="unit-price-unit">/sht</span>
+                        ${grp.subtotal > 0 ? `<span class="bom-price-subtotal">= ${escapeHtml(formatMoney(grp.subtotal, bom.cost?.currency || '$'))}</span>` : ''}
+                      </span>
                       ${
                         grp.sheets.length > 0
                           ? `<button type="button" class="bom-btn primary" data-dl-group-svg="${gIdx}">Download Group SVG</button>`
@@ -527,9 +564,10 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
       </div>
     `;
 
+    const cur = bom.cost?.currency || '$';
     const hwRows =
       bom.hardware.items.length === 0
-        ? `<tr><td colspan="7" class="bom-empty-cell">No hardware required.</td></tr>`
+        ? `<tr><td colspan="9" class="bom-empty-cell">No hardware required.</td></tr>`
         : bom.hardware.items
             .map(
               (h) => `
@@ -540,6 +578,8 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
                 <td class="sub-cell">${escapeHtml(h.spec)}</td>
                 <td class="num">${h.exactQty} ${escapeHtml(h.unit)}</td>
                 <td class="num"><strong class="${h.spareApplied ? 'bom-order-highlight' : ''}">${h.orderQty} ${escapeHtml(h.unit)}</strong></td>
+                <td class="num sub-cell">${h.unitPrice > 0 ? escapeHtml(formatMoney(h.unitPrice, cur)) : '—'}</td>
+                <td class="num"><strong>${h.lineTotal > 0 ? escapeHtml(formatMoney(h.lineTotal, cur)) : '—'}</strong></td>
                 <td class="note-cell">${escapeHtml(h.note)}</td>
               </tr>`
             )
@@ -578,6 +618,8 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
                 <th>Specification</th>
                 <th class="num">Exact</th>
                 <th class="num">Order (+${bom.hardware.sparePct}%)</th>
+                <th class="num">Unit</th>
+                <th class="num">Subtotal</th>
                 <th>Derivation</th>
               </tr>
             </thead>
@@ -620,6 +662,11 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
           </div>
         </div>
         <div class="bom-actions">
+          <select id="bom-currency-sel" class="bom-cur-select" title="Currency symbol">
+            ${CURRENCY_OPTIONS.map(
+              (c) => `<option value="${c}" ${(bom.cost?.currency || '$') === c ? 'selected' : ''}>${c}</option>`
+            ).join('')}
+          </select>
           <button type="button" class="bom-btn" data-action="export-csv">Export CSV</button>
           <button type="button" class="bom-btn ${copiedFlash ? 'success' : ''}" data-action="copy-text">${copiedFlash ? '✓ Copied Order' : 'Copy Order'}</button>
           <button type="button" class="bom-btn" data-action="export-text">Download .txt</button>
@@ -640,13 +687,13 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
         </div>
         <div class="bom-kpi kpi-red">
           <div class="bom-kpi-label">03 · Validated Joints</div>
-          <div class="bom-kpi-val">${jt.inner_brace + jt.insertion + jt.outer_brace}</div>
-          <div class="bom-kpi-sub">${jt.inner_brace} inner · ${jt.insertion} insert · ${jt.outer_brace} outer</div>
+          <div class="bom-kpi-val">${jt.inner_brace + (jt.inner_brace_flush || 0) + (jt.inner_brace_overlay || 0) + jt.insertion + (jt.insertion_holed || 0) + (jt.outer_slot_insertion || 0) + (jt.corner_insertion || 0) + (jt.inline_extender || 0) + jt.outer_brace + (jt.l_block || 0) + (jt.corner_block || 0)}</div>
+          <div class="bom-kpi-sub">${escapeHtml(scopeDesc)}${bom.warnings.length ? ` · ⚠ ${bom.warnings.length}` : ' · ✓ OK'}</div>
         </div>
-        <div class="bom-kpi kpi-ink">
-          <div class="bom-kpi-label">04 · Scope &amp; Status</div>
-          <div class="bom-kpi-val kpi-val-sm">${escapeHtml(scopeDesc)}</div>
-          <div class="bom-kpi-sub">${bom.warnings.length ? `⚠ ${bom.warnings.length} warning(s)` : '✓ Ready for shop'}</div>
+        <div class="bom-kpi bom-cost-kpi">
+          <div class="bom-kpi-label">04 · Est. Total Cost</div>
+          <div class="bom-kpi-val">${escapeHtml(formatMoney(bom.cost?.grandTotal || 0, bom.cost?.currency || '$'))}</div>
+          <div class="bom-kpi-sub">Rails ${escapeHtml(formatMoney(bom.cost?.extrusionsTotal || 0, bom.cost?.currency || '$'))} · Sheets ${escapeHtml(formatMoney(bom.cost?.sheetsTotal || 0, bom.cost?.currency || '$'))} · HW ${escapeHtml(formatMoney(bom.cost?.hardwareTotal || 0, bom.cost?.currency || '$'))}</div>
         </div>
       </div>
 
@@ -706,8 +753,9 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
       const grp = lastBom.panels.sheetPlan.groups[Number(gIdxStr)];
       const sh = grp?.sheets[Number(sIdxStr)];
       if (grp && sh) {
-        const svg = buildSheetSVG(sh, grp, { mode: 'laser' });
-        const fname = `pietmondrian-${sanitizeFilename(grp.groupLabel)}-sheet-${sh.sheetIndex}-${sh.width}x${sh.height}mm.svg`;
+        const withHoles = opts.includeScrewHoles !== false;
+        const svg = buildSheetSVG(sh, grp, { mode: 'laser', includeScrewHoles: withHoles });
+        const fname = `pietmondrian-${sanitizeFilename(grp.groupLabel)}-sheet-${sh.sheetIndex}-${sh.width}x${sh.height}mm${withHoles ? '-holes' : ''}.svg`;
         downloadBlob(svg, fname, 'image/svg+xml;charset=utf-8');
       }
       return;
@@ -717,8 +765,9 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
     if (dlGroup && lastBom) {
       const grp = lastBom.panels.sheetPlan.groups[Number(dlGroup.dataset.dlGroupSvg)];
       if (grp && grp.sheets.length > 0) {
-        const svg = buildGroupLaserSVG(grp);
-        const fname = `pietmondrian-${sanitizeFilename(grp.groupLabel)}-all-${grp.sheets.length}sheets.svg`;
+        const withHoles = opts.includeScrewHoles !== false;
+        const svg = buildGroupLaserSVG(grp, { includeScrewHoles: withHoles });
+        const fname = `pietmondrian-${sanitizeFilename(grp.groupLabel)}-all-${grp.sheets.length}sheets${withHoles ? '-holes' : ''}.svg`;
         downloadBlob(svg, fname, 'image/svg+xml;charset=utf-8');
       }
       return;
@@ -730,6 +779,9 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
 
     if (action === 'close') {
       close();
+    } else if (action === 'toggle-screw-holes') {
+      opts.includeScrewHoles = opts.includeScrewHoles === false;
+      render();
     } else if (action === 'bulk-assign-mat' && lastBom) {
       const sel = modal.querySelector('#bom-bulk-mat-select');
       const matId = sel?.value;
@@ -779,6 +831,22 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
   modal.addEventListener('change', (e) => {
     e.stopPropagation();
     const t = e.target;
+
+    if (t.id === 'bom-currency-sel') {
+      setCurrency(t.value);
+      render();
+      return;
+    }
+    if (t.dataset.railPriceProfile) {
+      setRailUnitPrice(Number(t.dataset.railPriceProfile), t.value);
+      render();
+      return;
+    }
+    if (t.dataset.sheetPriceGroup) {
+      setSheetUnitPrice(t.dataset.sheetPriceGroup, t.value);
+      render();
+      return;
+    }
 
     if (t.dataset.bomMatPanel) {
       onSetPanelMaterial?.(t.dataset.bomMatFrame, t.dataset.bomMatPanel, { materialId: t.value });
