@@ -897,6 +897,10 @@ export function mountBomPanel({ getFramesData, onSetPanelMaterial, onBulkAssignU
   function open(initialTab) {
     if (initialTab) activeTab = initialTab;
     const data = getFramesData?.();
+    const allObjects = Array.isArray(data?.objects) ? data.objects : [];
+    if (allObjects.length > 1) {
+      opts.scope = 'all';
+    }
     if (!isOpen && data && lastBom === null) {
       if (Number.isFinite(data.slotDepth) && Number.isFinite(data.clearance)) {
         opts.slotEngagement = Math.max(0, data.slotDepth - data.clearance);

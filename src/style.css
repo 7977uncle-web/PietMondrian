@@ -6118,3 +6118,144 @@ input[type='checkbox'] {
   background: #fef2f2;
   border-color: #dc2626;
 }
+
+/* Multi-Tab + Save Project + Cell Face Sheets + Panel Groups + Custom Holes */
+.add-tab-btn {
+  border-style: dashed !important;
+  border-color: #64748b !important;
+  color: #0f172a !important;
+  font-weight: 700 !important;
+}
+.add-tab-btn:hover {
+  border-color: #2563eb !important;
+  color: #1d4ed8 !important;
+  background: #eff6ff !important;
+}
+.save-proj-btn {
+  background: #0f172a !important;
+  color: #ffffff !important;
+  border-color: #0f172a !important;
+  font-weight: 700 !important;
+}
+.save-proj-btn:hover {
+  background: #1d4ed8 !important;
+  border-color: #1d4ed8 !important;
+}
+.sb-cell-sheets-wrap {
+  margin-top: 8px;
+  padding: 7px 8px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+}
+.sb-cell-sheets-head {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #475569;
+  margin-bottom: 5px;
+}
+.sb-cell-sheets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.cell-sheet-chip {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 4px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  text-align: center;
+}
+.cell-sheet-chip:hover {
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+.cell-sheet-chip.has-sheet {
+  background: #fef9c3;
+  border-color: #ca8a04;
+  color: #854d0e;
+}
+.panel-group-assign-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+.panel-groups-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+}
+.pg-chip {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.pg-chip:hover {
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+.pg-chip.is-named {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+  font-weight: 700;
+}
+.panel-grp-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+.pi-zone-geom {
+  border-top: 1px solid #e2e8f0;
+  padding-top: 8px;
+}
+.pi-holes-box {
+  margin-top: 6px;
+  padding: 6px 7px;
+  border-radius: 5px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.pi-holes-head {
+  font-size: 10px;
+  font-weight: 700;
+  color: #475569;
+  margin-bottom: 4px;
+}
+.pi-holes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 5px;
+}
+.pi-hole-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: #0f172a;
+}
+.pi-hole-add-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}

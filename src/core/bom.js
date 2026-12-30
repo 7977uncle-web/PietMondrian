@@ -414,18 +414,21 @@ export function buildWorkshopBOM(frames, rawOptions = {}) {
       });
 
       // Keep exact 3D overlay layout (including adjacent seam reveal & corner cap extension),
-      // while allowing live BOM tolerance overrides for slotEngagement, flushGap, and overlayInset.
+      // while allowing live BOM tolerance overrides for slotEngagement, flushGap, and overlayInset,
+      // and honoring any explicit studio customCutU / customCutV overrides.
       let cutU = cut.cutU;
       let cutV = cut.cutV;
-      if (p.mount === 'slot') {
-        cutU = round2(cut.clearU + opts.slotEngagement * 2);
-        cutV = round2(cut.clearV + opts.slotEngagement * 2);
-      } else if (p.mount === 'flush') {
-        cutU = round2(Math.max(0, cut.clearU - opts.flushGap * 2));
-        cutV = round2(Math.max(0, cut.clearV - opts.flushGap * 2));
-      } else if (p.mount === 'overlay' && opts.overlayInset > 0) {
-        cutU = round2(Math.max(0, cut.cutU - opts.overlayInset * 2));
-        cutV = round2(Math.max(0, cut.cutV - opts.overlayInset * 2));
+      if (!cut.hasCustomSize) {
+        if (p.mount === 'slot') {
+          cutU = round2(cut.clearU + opts.slotEngagement * 2);
+          cutV = round2(cut.clearV + opts.slotEngagement * 2);
+        } else if (p.mount === 'flush') {
+          cutU = round2(Math.max(0, cut.clearU - opts.flushGap * 2));
+          cutV = round2(Math.max(0, cut.clearV - opts.flushGap * 2));
+        } else if (p.mount === 'overlay' && opts.overlayInset > 0) {
+          cutU = round2(Math.max(0, cut.cutU - opts.overlayInset * 2));
+          cutV = round2(Math.max(0, cut.cutV - opts.overlayInset * 2));
+        }
       }
 
       const matMeta = getMaterialGroupKey({
@@ -446,7 +449,7 @@ export function buildWorkshopBOM(frames, rawOptions = {}) {
             ? 'T-nuts + face bolts'
             : 'panel clips / L-brackets';
 
-      const screwHoles =
+      const autoHoles =
         p.enabled !== false
           ? computePanelScrewHoles(topo, p, validation, overlayLayouts.get(p.id), {
               cutU,
@@ -455,6 +458,25 @@ export function buildWorkshopBOM(frames, rawOptions = {}) {
               overlayInset: opts.overlayInset,
             })
           : [];
+      const customHoles =
+        p.enabled !== false && Array.isArray(p.customScrewHoles)
+          ? p.customScrewHoles
+              .map((h) => ({
+                u: round2(Number(h.u) || 0),
+                v: round2(Number(h.v) || 0),
+                diameter: round2(Math.max(1, Number(h.diameter) || 5.5)),
+                thread: 'Custom',
+                sourceJoint: 'custom',
+              }))
+              .filter(
+                (h) =>
+                  h.u > h.diameter / 2 &&
+                  h.u < cutU - h.diameter / 2 &&
+                  h.v > h.diameter / 2 &&
+                  h.v < cutV - h.diameter / 2
+              )
+          : [];
+      const screwHoles = [...autoHoles, ...customHoles];
 
       const baseRecord = {
         id: p.id,
@@ -475,7 +497,9 @@ export function buildWorkshopBOM(frames, rawOptions = {}) {
         clearOpening: `${cut.clearU} x ${cut.clearV} mm`,
         cutU,
         cutV,
-        cutSize: `${cutU} x ${cutV} mm`,
+        filletMm: cut.filletMm || 0,
+        groupName: cut.groupName || '',
+        cutSize: `${cutU} x ${cutV} mm${cut.filletMm > 0 ? ` (R${cut.filletMm})` : ''}`,
         areaMm2,
         areaM2: round2(areaMm2 / 1_000_000),
         materialId: matMeta.materialId,

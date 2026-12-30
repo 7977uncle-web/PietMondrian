@@ -980,11 +980,35 @@ export function createStudioRenderer(scene, renderer, camera) {
         panel.axis === 'y' ? [cut.cutU, t, cut.cutV] :
                              [cut.cutU, cut.cutV, t];
 
-      const geo = new THREE.BoxGeometry(
-        Math.max(1, dims[0]),
-        Math.max(1, dims[1]),
-        Math.max(1, dims[2])
-      );
+      const geo =
+        cut.filletMm > 0
+          ? (() => {
+              const uLen = Math.max(1, cut.cutU);
+              const vLen = Math.max(1, cut.cutV);
+              const cr = Math.min(cut.filletMm, uLen / 2 - 0.5, vLen / 2 - 0.5);
+              if (cr <= 0.2) return new THREE.BoxGeometry(Math.max(1, dims[0]), Math.max(1, dims[1]), Math.max(1, dims[2]));
+              const hw = uLen / 2, hh = vLen / 2;
+              const sh = new THREE.Shape();
+              sh.moveTo(-hw + cr, -hh);
+              sh.lineTo(hw - cr, -hh);
+              sh.quadraticCurveTo(hw, -hh, hw, -hh + cr);
+              sh.lineTo(hw, hh - cr);
+              sh.quadraticCurveTo(hw, hh, hw - cr, hh);
+              sh.lineTo(-hw + cr, hh);
+              sh.quadraticCurveTo(-hw, hh, -hw, hh - cr);
+              sh.lineTo(-hw, -hh + cr);
+              sh.quadraticCurveTo(-hw, -hh, -hw + cr, -hh);
+              const eg = new THREE.ExtrudeGeometry(sh, { depth: Math.max(1, t), bevelEnabled: false, curveSegments: 10 });
+              eg.translate(0, 0, -Math.max(1, t) / 2);
+              if (panel.axis === 'x') eg.rotateY(Math.PI / 2);
+              else if (panel.axis === 'y') eg.rotateX(Math.PI / 2);
+              return eg;
+            })()
+          : new THREE.BoxGeometry(
+              Math.max(1, dims[0]),
+              Math.max(1, dims[1]),
+              Math.max(1, dims[2])
+            );
       const mat = getStudioPanelMaterial(cut);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(cut.center.x, cut.center.y, cut.center.z);

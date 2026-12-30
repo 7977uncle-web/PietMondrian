@@ -37,8 +37,11 @@ import {
   canPanelUseOverlay,
   findFramedOpeningsForRails,
   findFramedOpeningsForNode,
+  findFramedOpeningsForCell,
   addOpeningPanel,
   deleteOpeningPanel,
+  setPanelGeometry,
+  setPanelGroup,
   getNodeRailPriority,
   setNodeRailPriority,
   getRailCapStatus,
@@ -94,6 +97,7 @@ import {
   listInstalledRailAccessories,
   getAccessoryDef,
 } from './core/accessories.js';
+import { getPricing, setPricing } from './core/pricing.js';
 import { installCustomSelects } from './ui/customSelect.js';
 import { installWheelNumberInputs } from './ui/wheelNumberInput.js';
 import {
@@ -633,23 +637,32 @@ function renderObjectBar() {
       ${state.objects
         .map(
           (o) => `
-          <button type="button" class="obj-chip ${o.id === active.id ? 'active' : ''}" data-select-obj="${o.id}">
+          <button type="button" class="obj-chip ${o.id === active.id ? 'active' : ''}" data-select-obj="${o.id}" title="Click to switch tab · Double-click to rename">
             <span>${o.name}</span>
             ${multi ? `<span class="obj-chip-del" data-del-obj="${o.id}" title="Delete ${o.name}">×</span>` : ''}
           </button>`
         )
         .join('')}
+      <button type="button" id="btn-add-tab" class="obj-tool-btn add-tab-btn" title="Add a new frame tab to this project (all tabs roll up into one shared BOM)">
+        + Tab
+      </button>
       <button type="button" id="btn-open-templates" class="obj-tool-btn tmpl-btn ${isTemplateMenuOpen ? 'active' : ''}" title="Load a starter furniture template (Desk, Bench, Stool, Cabinets)">
         Templates &#9662;
       </button>
       <button type="button" id="btn-open-joints-db" class="obj-tool-btn joints-pill-btn" title="Configure Project Joints & Slot Gaskets">
         Joints: ${jointCounts.enabled}/${jointCounts.total}
       </button>
-      <button type="button" id="btn-open-accessories" class="obj-tool-btn acc-pill-btn" title="Drag & drop Feet and Locking Caster Wheels onto floor legs">
+      <button type="button" id="btn-open-accessories" class="obj-tool-btn acc-pill-btn" title="Drag & drop Feet, Casters & Bar Holders onto the 3D frame">
         Accessories${accCount > 0 ? `: ${accCount}` : ''}
       </button>
     </div>
     <div class="obj-tools-group">
+      <button type="button" id="btn-save-project" class="obj-tool-btn save-proj-btn" title="Save entire multi-tab project to file & browser (Ctrl+S)">
+        Save Project
+      </button>
+      <button type="button" id="btn-load-project" class="obj-tool-btn" title="Load a saved .piet.json project file">
+        Load
+      </button>
       <button type="button" id="studio-undo-btn" class="obj-tool-btn" ${state.history.length === 0 ? 'disabled' : ''} title="Undo last edit (Ctrl+Z)">
         Undo (${state.history.length})
       </button>
@@ -672,7 +685,150 @@ topBomBtn?.addEventListener('click', () => {
   bomPanel.open();
 });
 
+function addNewProjectTab() {
+  clearQuickMove();
+  contextMenu.close();
+  closeTemplateMenu();
+  const activeTopo = getActiveTopology();
+  const enabledJoints = getEnabledJointTypes(activeTopo);
+  const stockLen = getStockBarLength(activeTopo);
+
+  let maxRight = 0;
+  for (const o of state.objects) {
+    maxRight = Math.max(maxRight, o.offset.x + o.topology.bounds.width);
+  }
+  const num = state.nextObjNum++;
+  const nextTopo = createBoxTopology({
+    width: 600,
+    height: 600,
+    depth: 450,
+    profile: activeTopo?.profile || 20,
+  });
+  setProjectEnabledJointTypes(nextTopo, enabledJoints);
+  setStockBarLength(nextTopo, stockLen);
+
+  pushHistory(snapshotScene());
+  const newObj = {
+    id: `obj_${num}`,
+    name: `Frame ${num}`,
+    templateId: null,
+    offset: { x: Math.round((maxRight + 140) / 10) * 10, y: 0, z: 0 },
+    topology: nextTopo,
+  };
+  state.objects.push(newObj);
+  state.activeObjectId = newObj.id;
+  state.selectedCellId = nextTopo.cells[0]?.id || null;
+  state.selectedPanelId = null;
+  state.selectedRailIds = [];
+  viewport.setSelectedRails([]);
+  syncAll();
+  viewport.resetCamera();
+  updatePickPill(`Added tab "${newObj.name}" (${state.objects.length} frames share 1 BOM)`);
+}
+
+function saveProjectToFile() {
+  const payload = {
+    version: 1,
+    app: 'PietMondrian',
+    savedAt: new Date().toISOString(),
+    activeObjectId: state.activeObjectId,
+    nextObjNum: state.nextObjNum,
+    pricing: getPricing(),
+    objects: state.objects.map((o) => ({
+      id: o.id,
+      name: o.name,
+      templateId: o.templateId || null,
+      offset: { ...o.offset },
+      topology: cloneTopology(o.topology),
+    })),
+  };
+  const json = JSON.stringify(payload, null, 2);
+  try {
+    window.localStorage?.setItem('pietmondrian_saved_project_v1', json);
+  } catch {
+    // ignore quota errors
+  }
+  const stamp = new Date().toISOString().slice(0, 10);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `pietmondrian-project-${stamp}.piet.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  updatePickPill(`Saved project (${state.objects.length} tab${state.objects.length === 1 ? '' : 's'}) to .piet.json & browser`);
+}
+
+function loadProjectFromFile() {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = '.json,.piet.json,application/json';
+  inp.addEventListener('change', async () => {
+    const file = inp.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!Array.isArray(parsed?.objects) || parsed.objects.length === 0) {
+        throw new Error('Invalid PietMondrian project file.');
+      }
+      pushHistory(snapshotScene());
+      state.objects = parsed.objects.map((o, idx) => ({
+        id: o.id || `obj_${idx + 1}`,
+        name: o.name || `Frame ${idx + 1}`,
+        templateId: o.templateId || null,
+        offset: { x: Number(o.offset?.x) || 0, y: Number(o.offset?.y) || 0, z: Number(o.offset?.z) || 0 },
+        topology: cloneTopology(o.topology),
+      }));
+      state.activeObjectId =
+        state.objects.find((o) => o.id === parsed.activeObjectId)?.id || state.objects[0].id;
+      state.nextObjNum = Math.max(Number(parsed.nextObjNum) || state.objects.length + 1, state.objects.length + 1);
+      if (parsed.pricing) setPricing(parsed.pricing);
+      state.selectedCellId = getActiveTopology().cells[0]?.id || null;
+      state.selectedPanelId = null;
+      state.selectedRailIds = [];
+      state.selectedArm = null;
+      viewport.setSelectedRails([]);
+      syncAll();
+      viewport.resetCamera();
+      updatePickPill(`Loaded project "${file.name}" (${state.objects.length} tab${state.objects.length === 1 ? '' : 's'})`);
+    } catch (err) {
+      updatePickPill(`Load failed: ${err?.message || 'invalid JSON'}`);
+    }
+  });
+  inp.click();
+}
+
+objectBar.addEventListener('dblclick', (e) => {
+  const chip = e.target.closest('[data-select-obj]');
+  if (!chip || e.target.closest('[data-del-obj]')) return;
+  const obj = state.objects.find((o) => o.id === chip.dataset.selectObj);
+  if (!obj) return;
+  const nextName = window.prompt('Rename project tab:', obj.name);
+  if (nextName && nextName.trim()) {
+    obj.name = nextName.trim();
+    syncUIOnly();
+  }
+});
+
 objectBar.addEventListener('click', (e) => {
+  if (e.target.closest('#btn-add-tab')) {
+    e.stopPropagation();
+    addNewProjectTab();
+    return;
+  }
+  if (e.target.closest('#btn-save-project')) {
+    e.stopPropagation();
+    saveProjectToFile();
+    return;
+  }
+  if (e.target.closest('#btn-load-project')) {
+    e.stopPropagation();
+    loadProjectFromFile();
+    return;
+  }
   const tmplTrig = e.target.closest('#btn-open-templates');
   if (tmplTrig) {
     e.stopPropagation();
@@ -1699,7 +1855,11 @@ const viewport = mountViewport3D(document.querySelector('#viewport'), {
       preview: { ...state.preview },
       faceJoints: getCellFaceJointSummaries(topo, cellId),
       mergeNeighbors: getMergeableNeighbors(topo, cellId),
+      openings: findFramedOpeningsForCell(topo, cellId),
       restorableRails: getRestorableRails(topo),
+      defaultMount: state.preview.mount,
+      defaultFlushMethod: state.preview.flushMethod || 'insertion_holed',
+      defaultMaterialId: state.defaultMaterialId,
       x,
       y,
       canPaste: Boolean(clipboard),
@@ -2564,6 +2724,16 @@ const panelInspector = mountPanelInspector(document.querySelector('.viewport-wra
       setFlushArmScrewed(draft, panelId, armId, screwed);
     });
   },
+  onSetGeometry(panelId, patch) {
+    runEdit((draft) => {
+      setPanelGeometry(draft, panelId, patch);
+    });
+  },
+  onSetGroup(panelId, groupName) {
+    runEdit((draft) => {
+      setPanelGroup(draft, [panelId], groupName);
+    });
+  },
   onMergeOverlay(panelIdA, panelIdB) {
     const ok = runEdit((draft) => {
       const { mergedPanel } = mergeOverlayPanels(draft, panelIdA, panelIdB);
@@ -2953,6 +3123,49 @@ const sidebar = mountSidebar(document.querySelector('#sidebar'), {
     jointSelectionWin.open();
   },
 
+  onAddCellOpening(openingKey) {
+    const topo = getActiveTopology();
+    const openings = findFramedOpeningsForCell(topo, state.selectedCellId);
+    const op = openings.find((o) => o.key === openingKey);
+    if (!op) return;
+    const mount = state.preview.mount === 'none' ? 'flush' : state.preview.mount;
+    const ok = runEdit((draft) => {
+      const res = addOpeningPanel(draft, op, {
+        mount,
+        flushMethod: state.preview.flushMethod || 'insertion_holed',
+        materialId: state.defaultMaterialId || 'unassigned',
+      });
+      return { selectedPanelId: res?.panel?.id || null };
+    });
+    if (ok) updatePickPill(`Added sheet to ${op.label}`);
+  },
+
+  onDeleteCellOpening(openingKey) {
+    const topo = getActiveTopology();
+    const openings = findFramedOpeningsForCell(topo, state.selectedCellId);
+    const op = openings.find((o) => o.key === openingKey);
+    if (!op) return;
+    const ok = runEdit((draft) => {
+      deleteOpeningPanel(draft, op);
+      return { selectedPanelId: null };
+    });
+    if (ok) updatePickPill(`Removed sheet from ${op.label}`);
+  },
+
+  onGroupPanels(panelIds, groupName) {
+    if (!panelIds?.length) return;
+    const ok = runEdit((draft) => {
+      setPanelGroup(draft, panelIds, groupName);
+    });
+    if (ok) {
+      updatePickPill(
+        groupName
+          ? `Grouped ${panelIds.length} sheet(s) as "${groupName}"`
+          : `Cleared group on ${panelIds.length} sheet(s)`
+      );
+    }
+  },
+
   onSelectCell(cellId) {
     const topo = getActiveTopology();
     viewport.clearRailCutPreview();
@@ -3269,6 +3482,7 @@ function getViewState() {
     selectedPanelId: state.selectedPanelId,
     activeTemplateId: active.templateId || null,
     mergeNeighbors: getMergeableNeighbors(topo, state.selectedCellId),
+    cellOpenings: state.selectedCellId ? findFramedOpeningsForCell(topo, state.selectedCellId) : [],
     getMergeableOverlays: (pid) => getMergeableOverlayPanels(topo, pid),
     legInfo: getFloorLegInfo(topo),
     preview: state.preview,

@@ -79,6 +79,8 @@ export function mountPanelInspector(
     onDeleteArm,
     onAddArm,
     onSetArmScrewed,
+    onSetGeometry,
+    onSetGroup,
     onMergeOverlay,
     onDeletePanel,
     onClose,
@@ -222,6 +224,32 @@ export function mountPanelInspector(
       onDeleteArm?.(currentPanelId, delArmBtn.dataset.piDelArm);
       return;
     }
+    if (e.target.closest('[data-pi-reset-size]')) {
+      onSetGeometry?.(currentPanelId, { customCutU: null, customCutV: null });
+      return;
+    }
+    if (e.target.closest('[data-pi-add-hole]')) {
+      const uVal = Number(el.querySelector('#pi-hole-u')?.value);
+      const vVal = Number(el.querySelector('#pi-hole-v')?.value);
+      const dVal = Number(el.querySelector('#pi-hole-d')?.value) || 5.5;
+      if (Number.isFinite(uVal) && Number.isFinite(vVal) && uVal > 0 && vVal > 0) {
+        const panel = lastArgs?.topology?.panels?.find((p) => p.id === currentPanelId);
+        const prev = Array.isArray(panel?.customScrewHoles) ? panel.customScrewHoles : [];
+        onSetGeometry?.(currentPanelId, {
+          customScrewHoles: [...prev, { id: `ch_${Date.now()}`, u: uVal, v: vVal, diameter: dVal }],
+        });
+      }
+      return;
+    }
+    const delHoleBtn = e.target.closest('[data-pi-del-hole]');
+    if (delHoleBtn) {
+      const panel = lastArgs?.topology?.panels?.find((p) => p.id === currentPanelId);
+      const prev = Array.isArray(panel?.customScrewHoles) ? panel.customScrewHoles : [];
+      onSetGeometry?.(currentPanelId, {
+        customScrewHoles: prev.filter((h) => h.id !== delHoleBtn.dataset.piDelHole),
+      });
+      return;
+    }
     if (e.target.closest('[data-pi-delete]')) {
       onDeletePanel?.(currentPanelId);
     }
@@ -246,6 +274,17 @@ export function mountPanelInspector(
     } else if (e.target.id === 'pi-color-hex') {
       const norm = normalizeHexColor(e.target.value);
       if (norm) onSetMaterial?.(currentPanelId, { colorHex: norm });
+    } else if (e.target.id === 'pi-cut-u') {
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val >= 10) onSetGeometry?.(currentPanelId, { customCutU: val });
+    } else if (e.target.id === 'pi-cut-v') {
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val >= 10) onSetGeometry?.(currentPanelId, { customCutV: val });
+    } else if (e.target.id === 'pi-fillet') {
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val >= 0) onSetGeometry?.(currentPanelId, { filletMm: val });
+    } else if (e.target.id === 'pi-group-name') {
+      onSetGroup?.(currentPanelId, e.target.value);
     }
   });
 
@@ -477,6 +516,53 @@ export function mountPanelInspector(
                 )
                 .join('')}
             </div>` : ''}
+        </div>
+        <div class="pi-zone pi-zone-geom">
+          <div class="pi-row">
+            <span>Sheet Size (mm)</span>
+            <span style="display:inline-flex; align-items:center; gap:3px;">
+              <input type="number" id="pi-cut-u" class="unit-price-input" style="width:54px;" min="10" step="1" value="${cut.cutU}" title="Custom sheet width (mm)" />
+              <span>×</span>
+              <input type="number" id="pi-cut-v" class="unit-price-input" style="width:54px;" min="10" step="1" value="${cut.cutV}" title="Custom sheet height (mm)" />
+              ${cut.hasCustomSize ? `<button type="button" class="pi-mini-btn" data-pi-reset-size="1" title="Reset to auto cut size">Auto</button>` : ''}
+            </span>
+          </div>
+          <div class="pi-row">
+            <span>Corner Fillet</span>
+            <span style="display:inline-flex; align-items:center; gap:4px;">
+              <input type="number" id="pi-fillet" class="unit-price-input" style="width:58px;" min="0" max="200" step="1" value="${cut.filletMm || 0}" title="Corner radius (mm) — rendered in 3D & Laser SVG" />
+              <span class="unit-price-unit">mm</span>
+            </span>
+          </div>
+          <div class="pi-row">
+            <span>Group Tag</span>
+            <input type="text" id="pi-group-name" class="unit-price-input" style="width:118px; font-weight:500;" placeholder="e.g. Shelves" value="${(panel.groupName || '').replaceAll('"', '&quot;')}" title="Group panels together for 1-click batch selection" />
+          </div>
+          <div class="pi-holes-box">
+            <div class="pi-holes-head">
+              <span>Custom Screw Holes (${(panel.customScrewHoles || []).length})</span>
+            </div>
+            ${
+              (panel.customScrewHoles || []).length > 0
+                ? `<div class="pi-holes-list">
+                    ${panel.customScrewHoles
+                      .map(
+                        (h) => `<div class="pi-hole-item">
+                          <span class="mono">(${h.u}, ${h.v}) · Ø${h.diameter}</span>
+                          <button type="button" class="acc-del-mini" data-pi-del-hole="${h.id}" title="Remove hole">×</button>
+                        </div>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            <div class="pi-hole-add-row">
+              <input type="number" id="pi-hole-u" class="unit-price-input" style="width:44px;" min="1" step="0.5" placeholder="U" title="X/U from sheet edge (mm)" />
+              <input type="number" id="pi-hole-v" class="unit-price-input" style="width:44px;" min="1" step="0.5" placeholder="V" title="Y/V from sheet edge (mm)" />
+              <input type="number" id="pi-hole-d" class="unit-price-input" style="width:42px;" min="1" step="0.5" value="5.5" title="Hole diameter (mm)" />
+              <button type="button" class="pi-mini-btn" data-pi-add-hole="1">+ Hole</button>
+            </div>
+          </div>
         </div>
         <div class="pi-zone pi-zone-danger">
           <button type="button" class="pi-btn del" data-pi-delete="1">Hide / Delete Sheet</button>

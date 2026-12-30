@@ -289,9 +289,11 @@ export function mountContextMenu({
       const ownerTitle =
         ctx.mode === 'node'
           ? `Node ${ctx.node.id}`
-          : ctx.edgeIds.length > 1
-            ? `${ctx.edgeIds.length} Rails`
-            : `Rail ${ctx.edgeId}`;
+          : ctx.mode === 'cell'
+            ? `Cell ${ctx.cellLabel}`
+            : ctx.edgeIds.length > 1
+              ? `${ctx.edgeIds.length} Rails`
+              : `Rail ${ctx.edgeId}`;
       const anyOverlay = addable.some((o) => o.canOverlay);
       el.innerHTML = `
         <div class="ctx-head" title="Drag to move">
@@ -340,9 +342,11 @@ export function mountContextMenu({
       const ownerTitle =
         ctx.mode === 'node'
           ? `Node ${ctx.node.id}`
-          : ctx.edgeIds.length > 1
-            ? `${ctx.edgeIds.length} Rails`
-            : `Rail ${ctx.edgeId}`;
+          : ctx.mode === 'cell'
+            ? `Cell ${ctx.cellLabel}`
+            : ctx.edgeIds.length > 1
+              ? `${ctx.edgeIds.length} Rails`
+              : `Rail ${ctx.edgeId}`;
       el.innerHTML = `
         <div class="ctx-head" title="Drag to move">
           <button type="button" class="ctx-back" data-step="root">← Back</button>
@@ -591,6 +595,8 @@ export function mountContextMenu({
     } else {
       const faceJoints = ctx.faceJoints || [];
       const mergeNeighbors = ctx.mergeNeighbors || [];
+      const addableOpenings = (ctx.openings || []).filter((o) => !o.hasPanel);
+      const deletableOpenings = (ctx.openings || []).filter((o) => o.hasPanel);
 
       if (ctx.step === 'root') {
         el.innerHTML = `
@@ -598,6 +604,15 @@ export function mountContextMenu({
             <span><span class="ctx-grip">⋮⋮</span>Cell ${ctx.cellLabel}</span>
             <span class="ctx-sub">volume</span>
           </div>
+          <button type="button" class="ctx-btn add" data-step="opening-add" ${addableOpenings.length ? '' : 'disabled'}>
+            <span>+ Add Sheet</span>
+            <span class="ctx-sub">${addableOpenings.length} open ▸</span>
+          </button>
+          <button type="button" class="ctx-btn del" data-step="opening-del" ${deletableOpenings.length ? '' : 'disabled'}>
+            <span>− Delete Sheet</span>
+            <span class="ctx-sub">${deletableOpenings.length} active ▸</span>
+          </button>
+          <div class="ctx-sep"></div>
           <button type="button" class="ctx-btn" data-step="split-cell">
             <span>✂ Split Cell</span>
             <span class="ctx-sub">X / Y / Z ▸</span>
@@ -1208,10 +1223,13 @@ export function mountContextMenu({
       faces,
       faceJoints = [],
       mergeNeighbors = [],
+      openings = [],
       restorableRails = [],
       x,
       y,
       defaultMount = 'flush',
+      defaultFlushMethod = 'insertion_holed',
+      defaultMaterialId = 'unassigned',
       canPaste = false,
       pasteLabel = '',
       historyCount = 0,
@@ -1230,12 +1248,15 @@ export function mountContextMenu({
         faces,
         faceJoints,
         mergeNeighbors,
+        openings,
         activeFaceKey: null,
         restorableRails,
         x,
         y,
         step: 'root',
         mount: defaultMount === 'none' ? 'flush' : defaultMount,
+        flushMethod: defaultFlushMethod || 'insertion_holed',
+        materialId: defaultMaterialId || 'unassigned',
         canPaste,
         pasteLabel,
         historyCount,

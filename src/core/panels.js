@@ -518,6 +518,17 @@ export function calculatePanelCut(
     }
   }
 
+  const autoCutU = cutU;
+  const autoCutV = cutV;
+  if (Number.isFinite(Number(panel.customCutU)) && Number(panel.customCutU) >= 10) {
+    cutU = round2(Number(panel.customCutU));
+  }
+  if (Number.isFinite(Number(panel.customCutV)) && Number(panel.customCutV) >= 10) {
+    cutV = round2(Number(panel.customCutV));
+  }
+  const maxFillet = round2(Math.max(0, Math.min(cutU, cutV) / 2 - 0.5));
+  const filletMm = round2(Math.max(0, Math.min(maxFillet, Number(panel.filletMm) || 0)));
+
   return {
     id: panel.id,
     mount: panel.mount,
@@ -525,8 +536,17 @@ export function calculatePanelCut(
     axes: panel.clearOpening?.axes || `${u.toUpperCase()} x ${v.toUpperCase()}`,
     clearU,
     clearV,
+    autoCutU,
+    autoCutV,
     cutU,
     cutV,
+    hasCustomSize: Boolean(
+      (Number.isFinite(Number(panel.customCutU)) && Number(panel.customCutU) >= 10) ||
+      (Number.isFinite(Number(panel.customCutV)) && Number(panel.customCutV) >= 10)
+    ),
+    filletMm,
+    customScrewHoles: Array.isArray(panel.customScrewHoles) ? panel.customScrewHoles : [],
+    groupName: panel.groupName || '',
     center,
     claimedRails,
     materialId: mat.id,

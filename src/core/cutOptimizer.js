@@ -383,6 +383,7 @@ function commitPlacement(bin, placement, panel) {
     height: placement.height,
     cutU: panel.cutU,
     cutV: panel.cutV,
+    filletMm: Number(panel.filletMm) || 0,
     rotated: placement.rotated,
     screwHoles: Array.isArray(panel.screwHoles) ? panel.screwHoles.map((h) => ({ ...h })) : [],
   });
@@ -731,8 +732,9 @@ export function buildSheetSVG(
 
     lines.push(`  <g id="cut-paths" fill="none" stroke="#ff0000" stroke-width="0.1">`);
     for (const pl of sheet.placements) {
+      const rAttr = pl.filletMm > 0 ? ` rx="${pl.filletMm}" ry="${pl.filletMm}"` : '';
       lines.push(
-        `    <rect id="${escapeXml(pl.tag)}" x="${pl.x}" y="${pl.y}" width="${pl.width}" height="${pl.height}" />`
+        `    <rect id="${escapeXml(pl.tag)}" x="${pl.x}" y="${pl.y}" width="${pl.width}" height="${pl.height}"${rAttr} />`
       );
     }
     lines.push(`  </g>`);
@@ -777,8 +779,9 @@ export function buildSheetSVG(
       const subFont = round2(Math.max(7.5, fontSize * 0.72));
       const rotBadge = pl.rotated ? ' ↻' : '';
 
+      const rAttr = pl.filletMm > 0 ? ` rx="${pl.filletMm}" ry="${pl.filletMm}"` : '';
       lines.push(
-        `  <rect x="${pl.x}" y="${pl.y}" width="${pl.width}" height="${pl.height}" fill="${st.fill}" stroke="${st.stroke}" stroke-width="2" />`
+        `  <rect x="${pl.x}" y="${pl.y}" width="${pl.width}" height="${pl.height}"${rAttr} fill="${st.fill}" stroke="${st.stroke}" stroke-width="2" />`
       );
       if (includeScrewHoles) {
         for (const h of mapPlacementHoles(pl)) {
@@ -845,8 +848,9 @@ export function buildGroupLaserSVG(group, { sheetGap = 20, includeScrewHoles = t
     }
     lines.push(`    <g fill="none" stroke="#ff0000" stroke-width="0.1">`);
     for (const pl of sheet.placements) {
+      const rAttr = pl.filletMm > 0 ? ` rx="${pl.filletMm}" ry="${pl.filletMm}"` : '';
       lines.push(
-        `      <rect id="${escapeXml(pl.tag)}" x="${pl.x}" y="${pl.y}" width="${pl.width}" height="${pl.height}" />`
+        `      <rect id="${escapeXml(pl.tag)}" x="${pl.x}" y="${pl.y}" width="${pl.width}" height="${pl.height}"${rAttr} />`
       );
     }
     lines.push(`    </g>`);

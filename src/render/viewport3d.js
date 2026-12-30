@@ -1560,7 +1560,33 @@ export function mountViewport3D(
           metalness: 0.05,
         });
       }
-      const geo = new THREE.BoxGeometry(...dims);
+      const geo =
+        panel.filletMm > 0
+          ? (() => {
+              const r = Math.min(panel.filletMm, Math.min(dims[0], dims[1], dims[2]) > 0 ? 999 : 0);
+              const uLen = panel.axis === 'x' ? dims[2] : dims[0];
+              const vLen = panel.axis === 'y' ? dims[2] : dims[1];
+              const thick = panel.axis === 'x' ? dims[0] : panel.axis === 'y' ? dims[1] : dims[2];
+              const cr = Math.min(r, uLen / 2 - 0.5, vLen / 2 - 0.5);
+              if (cr <= 0.2) return new THREE.BoxGeometry(...dims);
+              const hw = uLen / 2, hh = vLen / 2;
+              const sh = new THREE.Shape();
+              sh.moveTo(-hw + cr, -hh);
+              sh.lineTo(hw - cr, -hh);
+              sh.quadraticCurveTo(hw, -hh, hw, -hh + cr);
+              sh.lineTo(hw, hh - cr);
+              sh.quadraticCurveTo(hw, hh, hw - cr, hh);
+              sh.lineTo(-hw + cr, hh);
+              sh.quadraticCurveTo(-hw, hh, -hw, hh - cr);
+              sh.lineTo(-hw, -hh + cr);
+              sh.quadraticCurveTo(-hw, -hh, -hw + cr, -hh);
+              const eg = new THREE.ExtrudeGeometry(sh, { depth: thick, bevelEnabled: false, curveSegments: 8 });
+              eg.translate(0, 0, -thick / 2);
+              if (panel.axis === 'x') eg.rotateY(Math.PI / 2);
+              else if (panel.axis === 'y') eg.rotateX(Math.PI / 2);
+              return eg;
+            })()
+          : new THREE.BoxGeometry(...dims);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(cx, cy, cz);
       mesh.userData = { kind: 'panel', id: panel.id };

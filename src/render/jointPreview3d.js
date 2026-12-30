@@ -3,6 +3,7 @@
 // corner with a smooth looping Exploded <-> Assembled animation for any joint
 // in JOINT_CATALOG (supports 2020 / 3030 / 4040 profiles).
 import * as THREE from 'three';
+import { buildAccessoryMesh3D, buildRailAccessoryMesh3D } from './accessoryGeometry3d.js';
 
 function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -152,6 +153,66 @@ export function createJointPreview3D(canvasHostEl) {
     const isCube = jid === 'l_block' || jid === 'corner_block';
     const isGasket = jid === 'slot_gasket_70' || jid === 'slot_gasket_90';
     const isInline = jid === 'inline_extender';
+    const isFloorAcc = jid === 'leveling_foot' || jid === 'caster_wheel';
+    const isRailAcc = jid === 'bar_holder_side' || jid === 'bar_holder_front';
+
+    if (isFloorAcc) {
+      // Vertical post + Foot-Cup Adapter + Leveling Foot or Locking Swivel Caster exploding downward
+      const postLen = p * 3.4;
+      const post = buildSlottedRailMesh(postLen, p, mats.rail, mats.slot, mats.outline);
+      post.rotation.z = Math.PI / 2;
+      post.position.set(0, postLen / 2 - hp, 0);
+      root.add(post);
+
+      const accMesh = buildAccessoryMesh3D(jid, p, { studio: false, outlineMat: mats.outline });
+      accMesh.position.set(0, 0, 0);
+      root.add(accMesh);
+      registerAnim(accMesh, new THREE.Vector3(0, -p * 1.35, 0));
+
+      const dist = p * 6.8;
+      camera.position.set(dist * 0.85, dist * 0.35, dist * 1.0);
+      camera.lookAt(0, -p * 0.65, 0);
+      applyExplosion(explosionCurve(elapsed));
+      renderer.render(scene, camera);
+      return;
+    }
+
+    if (isRailAcc) {
+      // Horizontal rail + SK Side or SHF Front Bar Holder + round steel shaft exploding out
+      const rLen = p * 4.4;
+      const rail = buildSlottedRailMesh(rLen, p, mats.rail, mats.slot, mats.outline);
+      rail.position.set(0, 0, 0);
+      root.add(rail);
+
+      const holderMesh = buildRailAccessoryMesh3D(
+        { type: jid, boreMm: 10, railAxis: 'x', x: 0, y: 0, z: 0, mountAxis: 'y', mountSign: 1 },
+        p,
+        { studio: false, outlineMat: mats.outline }
+      );
+      root.add(holderMesh);
+      registerAnim(holderMesh, new THREE.Vector3(0, p * 0.95, 0));
+
+      // Round steel rod demonstrating shaft orientation
+      const rodGeo = new THREE.CylinderGeometry(5, 5, p * 3.4, 20);
+      const rod = new THREE.Mesh(rodGeo, mats.cubeMetal);
+      rod.add(new THREE.LineSegments(new THREE.EdgesGeometry(rodGeo), mats.outline));
+      if (jid === 'bar_holder_side') {
+        rod.rotation.x = Math.PI / 2;
+        rod.position.set(0, hp + 17, 0);
+        registerAnim(rod, new THREE.Vector3(0, p * 0.95, p * 1.55));
+      } else {
+        rod.position.set(0, hp + p * 1.7 + 4, 0);
+        registerAnim(rod, new THREE.Vector3(0, p * 2.1, 0));
+      }
+      root.add(rod);
+
+      const dist = p * 6.5;
+      camera.position.set(dist * 0.82, dist * 0.72, dist * 1.0);
+      camera.lookAt(0, p * 0.75, 0);
+      applyExplosion(explosionCurve(elapsed));
+      renderer.render(scene, camera);
+      return;
+    }
 
     if (isInline) {
       // Two collinear rails meeting end-to-end with straight T-slot splice bar (一字条) + 4 set screws

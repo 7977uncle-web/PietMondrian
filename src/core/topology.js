@@ -868,12 +868,12 @@ function isPanelFramed(topology, panel) {
   const b = panel.bounds;
   const u0 = b[`${u}0`], u1 = b[`${u}1`];
   const v0 = b[`${v}0`], v1 = b[`${v}1`];
-  return (
-    isSegmentCoveredByRails(topology, u, ax, panel.coord, v, v0, u0, u1) &&
-    isSegmentCoveredByRails(topology, u, ax, panel.coord, v, v1, u0, u1) &&
-    isSegmentCoveredByRails(topology, v, ax, panel.coord, u, u0, v0, v1) &&
-    isSegmentCoveredByRails(topology, v, ax, panel.coord, u, u1, v0, v1)
-  );
+  const covered =
+    Number(isSegmentCoveredByRails(topology, u, ax, panel.coord, v, v0, u0, u1)) +
+    Number(isSegmentCoveredByRails(topology, u, ax, panel.coord, v, v1, u0, u1)) +
+    Number(isSegmentCoveredByRails(topology, v, ax, panel.coord, u, u0, v0, v1)) +
+    Number(isSegmentCoveredByRails(topology, v, ax, panel.coord, u, u1, v0, v1));
+  return covered >= 3;
 }
 
 function getPanelCellSides(topology, panel) {
@@ -2720,9 +2720,23 @@ function findMinimalOpeningsOnPlane(topology, axis, coord) {
           const v1 = vLines[l];
           if (v1 - v0 - p < MIN_PANEL_CLEAR - EPS) continue;
 
-          // All 4 perimeter sides must be continuously framed by rails
-          if (!hasFullU(v0, u0, u1) || !hasFullU(v1, u0, u1)) continue;
-          if (!hasFullV(u0, v0, v1) || !hasFullV(u1, v0, v1)) continue;
+          // Support both 4-rail closed openings and 3-rail open-side openings
+          const covV0 = hasFullU(v0, u0, u1);
+          const covV1 = hasFullU(v1, u0, u1);
+          const covU0 = hasFullV(u0, v0, v1);
+          const covU1 = hasFullV(u1, v0, v1);
+          const railCount = Number(covV0) + Number(covV1) + Number(covU0) + Number(covU1);
+          if (railCount < 3) continue;
+          // For 3-rail open faces, keep them minimal (adjacent grid lines on the missing-rail span)
+          if (railCount === 3) {
+            const missingU = !covU0 || !covU1;
+            if (missingU && j !== i + 1) continue;
+            if (!missingU && l !== k + 1) continue;
+          }
+          const openSide =
+            railCount === 3
+              ? (!covU0 ? 'u0' : !covU1 ? 'u1' : !covV0 ? 'v0' : 'v1')
+              : null;
 
           // Must be minimal (no interior rail slicing completely across either direction)
           let sliced = false;
@@ -2771,7 +2785,9 @@ function findMinimalOpeningsOnPlane(topology, axis, coord) {
             coord: round2(coord),
             bounds,
             clearOpening,
-            clearText: `${clearOpening.u} × ${clearOpening.v} mm`,
+            clearText: `${clearOpening.u} × ${clearOpening.v} mm${railCount === 3 ? ' · 3-rail' : ''}`,
+            railCount,
+            openSide,
             planeLabel: planeDisplayName(axis),
             hasPanel: activePanels.length > 0,
             panelId: activePanel?.id || null,
@@ -3802,4 +3818,143 @@ export function setFloorLegClearance(topology, targetClearanceMm) {
   }
 
   return { legClearanceMm: target, healedCount };
+}
+
+
+/**
+ * Find all 3-rail or 4-rail openings on the 6 faces of a specific cell,
+ * for the Cell right-click "Add Sheet" menu and Cell sidebar panel.
+ */
+export function findFramedOpeningsForCell(topology, cellId) {
+  const cell = topology?.cells?.find((c) => c.id === cellId);
+  if (!cell) return [];
+  const b = cell.bounds;
+  const p = topology.profile;
+
+  const faces = [
+    { key: 'front', label: 'Front (+Z)', axis: 'z', coord: b.z1 },
+    { key: 'back', label: 'Back (−Z)', axis: 'z', coord: b.z0 },
+    { key: 'left', label: 'Left (−X)', axis: 'x', coord: b.x0 },
+    { key: 'right', label: 'Right (+X)', axis: 'x', coord: b.x1 },
+    { key: 'top', label: 'Top (+Y)', axis: 'y', coord: b.y1 },
+    { key: 'bottom', label: 'Bottom (−Y)', axis: 'y', coord: b.y0 },
+  ];
+
+  const results = [];
+  for (const f of faces) {
+    const ax = f.axis;
+    const [u, v] = ['x', 'y', 'z'].filter((k) => k !== ax);
+    const u0 = b[`${u}0`], u1 = b[`${u}1`];
+    const v0 = b[`${v}0`], v1 = b[`${v}1`];
+    if (u1 - u0 - p < MIN_PANEL_CLEAR - EPS || v1 - v0 - p < MIN_PANEL_CLEAR - EPS) continue;
+
+    const covV0 = isSegmentCoveredByRails(topology, u, ax, f.coord, v, v0, u0, u1);
+    const covV1 = isSegmentCoveredByRails(topology, u, ax, f.coord, v, v1, u0, u1);
+    const covU0 = isSegmentCoveredByRails(topology, v, ax, f.coord, u, u0, v0, v1);
+    const covU1 = isSegmentCoveredByRails(topology, v, ax, f.coord, u, u1, v0, v1);
+    const railCount = Number(covV0) + Number(covV1) + Number(covU0) + Number(covU1);
+    if (railCount < 3) continue;
+
+    const openSide =
+      railCount === 3
+        ? (!covU0 ? 'u0' : !covU1 ? 'u1' : !covV0 ? 'v0' : 'v1')
+        : null;
+
+    const bounds = {
+      x0: ax === 'x' ? f.coord : b.x0,
+      x1: ax === 'x' ? f.coord : b.x1,
+      y0: ax === 'y' ? f.coord : b.y0,
+      y1: ax === 'y' ? f.coord : b.y1,
+      z0: ax === 'z' ? f.coord : b.z0,
+      z1: ax === 'z' ? f.coord : b.z1,
+    };
+    const clearOpening = computeClearOpening(ax, bounds, p);
+
+    const activePanels = (topology.panels || []).filter((pn) => {
+      if (pn.enabled === false || pn.axis !== ax || Math.abs(pn.coord - f.coord) > EPS) return false;
+      const pb = pn.bounds;
+      const ovU = Math.min(pb[`${u}1`], u1) - Math.max(pb[`${u}0`], u0);
+      const ovV = Math.min(pb[`${v}1`], v1) - Math.max(pb[`${v}0`], v0);
+      return ovU > EPS && ovV > EPS;
+    });
+    const activePanel = activePanels[0] || null;
+    const allowedOverlayDirs = getAllowedOverlayDirs(topology, { axis: ax, coord: f.coord, bounds });
+
+    results.push({
+      key: `${ax}|${round2(f.coord)}|${bounds.x0}|${bounds.x1}|${bounds.y0}|${bounds.y1}|${bounds.z0}|${bounds.z1}`,
+      faceKey: f.key,
+      label: f.label,
+      planeLabel: f.label,
+      axis: ax,
+      coord: round2(f.coord),
+      bounds,
+      clearOpening,
+      clearText: `${clearOpening.u} × ${clearOpening.v} mm${railCount === 3 ? ' · 3-rail' : ''}`,
+      railCount,
+      openSide,
+      hasPanel: activePanels.length > 0,
+      panelId: activePanel?.id || null,
+      panelIds: activePanels.map((pn) => pn.id),
+      panelLabel: activePanels.map((pn) => pn.label || pn.id).join(', '),
+      panelMount: activePanel?.mount || null,
+      canOverlay: allowedOverlayDirs.length > 0,
+      overlayDir: allowedOverlayDirs[0] ?? 1,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Adjust a panel's custom sheet cut size, corner fillet radius (mm), and custom screw holes.
+ */
+export function setPanelGeometry(
+  topology,
+  panelId,
+  { customCutU, customCutV, filletMm, customScrewHoles } = {}
+) {
+  const panel = topology?.panels?.find((p) => p.id === panelId);
+  if (!panel) return null;
+
+  if (customCutU !== undefined) {
+    panel.customCutU =
+      customCutU === null || customCutU === '' || Number(customCutU) <= 0
+        ? null
+        : round2(Math.max(10, Number(customCutU)));
+  }
+  if (customCutV !== undefined) {
+    panel.customCutV =
+      customCutV === null || customCutV === '' || Number(customCutV) <= 0
+        ? null
+        : round2(Math.max(10, Number(customCutV)));
+  }
+  if (filletMm !== undefined) {
+    panel.filletMm = round2(Math.max(0, Number(filletMm) || 0));
+  }
+  if (customScrewHoles !== undefined) {
+    panel.customScrewHoles = Array.isArray(customScrewHoles)
+      ? customScrewHoles.map((h, i) => ({
+          id: h.id || `ch_${Date.now()}_${i}`,
+          u: round2(Number(h.u) || 0),
+          v: round2(Number(h.v) || 0),
+          diameter: round2(Math.max(1, Number(h.diameter) || 5.5)),
+        }))
+      : [];
+  }
+  return panel;
+}
+
+/**
+ * Assign a group name to one or more panels for quick batch selection & editing.
+ */
+export function setPanelGroup(topology, panelIds, groupName) {
+  const ids = new Set(Array.isArray(panelIds) ? panelIds : [panelIds]);
+  const clean = String(groupName ?? '').trim();
+  let count = 0;
+  for (const p of topology?.panels || []) {
+    if (!ids.has(p.id)) continue;
+    p.groupName = clean;
+    count += 1;
+  }
+  return count;
 }

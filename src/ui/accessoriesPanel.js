@@ -11,6 +11,7 @@ import {
   listInstalledRailAccessories,
 } from '../core/accessories.js';
 import { getPricing, getAccessoryUnitPrice, setAccessoryUnitPrice } from '../core/pricing.js';
+import { createJointPreview3D } from '../render/jointPreview3d.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -41,6 +42,9 @@ export function mountAccessoriesWindow({
   let dragWin = null;
   let activeDragAccId = null;
   let activeDragBoreMm = 8;
+  let preview3d = null;
+  let previewHostEl = null;
+  let previewAccId = 'leveling_foot';
   const selectedBoreByType = {
     bar_holder_side: 8,
     bar_holder_front: 8,
@@ -50,6 +54,30 @@ export function mountAccessoriesWindow({
     frameName: 'Frame 1',
     topology: null,
   };
+
+  function ensurePreview() {
+    if (!previewHostEl) {
+      previewHostEl = document.createElement('div');
+      previewHostEl.className = 'jp-canvas-host';
+      preview3d = createJointPreview3D(previewHostEl);
+      preview3d.setOnPhaseChange((e) => {
+        const slider = win.querySelector('#acc-jp-scrub');
+        const badge = win.querySelector('#acc-jp-phase');
+        if (slider && preview3d?.isPlaying()) slider.value = String(Math.round(e * 100));
+        if (badge) badge.textContent = e < 0.12 ? 'Assembled' : e > 0.88 ? 'Exploded' : 'Animating';
+      });
+    }
+    return previewHostEl;
+  }
+
+  function syncPreview() {
+    const def = ACCESSORY_CATALOG.find((a) => a.id === previewAccId) || ACCESSORY_CATALOG[0];
+    const titleEl = win.querySelector('#acc-jp-title');
+    if (titleEl && def) titleEl.textContent = def.shortLabel || def.name;
+    const playBtn = win.querySelector('#acc-jp-play');
+    if (playBtn && preview3d) playBtn.textContent = preview3d.isPlaying() ? '⏸ Pause' : '▶ Play';
+    preview3d?.setJoint(previewAccId, lastState.topology?.profile || 20);
+  }
 
   function placeInitial() {
     const w = 318;
@@ -88,7 +116,20 @@ export function mountAccessoriesWindow({
         <button type="button" class="jdb-head-btn" data-acc-close="1" title="Close (Esc)">&times;</button>
       </div>
 
-      <div class="acc-body" style="max-height:76vh; overflow-y:auto;">
+      <div class="acc-body" style="max-height:78vh; overflow-y:auto;">
+        <div class="jp-card" style="margin-bottom:4px;">
+          <div class="jp-head">
+            <span class="jp-win-kicker">3D ANIMATION</span>
+            <span id="acc-jp-title" class="jp-title">Leveling Foot</span>
+          </div>
+          <div id="acc-jp-slot" class="jp-slot" style="height:142px;"></div>
+          <div class="jp-controls">
+            <button type="button" id="acc-jp-play" class="jp-play-btn">⏸ Pause</button>
+            <input type="range" id="acc-jp-scrub" class="jp-scrub" min="0" max="100" value="0" title="Scrub Exploded / Assembled view" />
+            <span id="acc-jp-phase" class="jp-phase-badge">Assembled</span>
+          </div>
+        </div>
+
         <div class="adv-joint-cat-title">Floor Feet &amp; Casters (Drag to Floor Leg)</div>
         <div class="acc-list">
           ${floorItems.map((acc) => {
@@ -219,6 +260,12 @@ export function mountAccessoriesWindow({
         </div>
       </div>
     `;
+
+    const slot = win.querySelector('#acc-jp-slot');
+    if (slot) {
+      slot.appendChild(ensurePreview());
+      syncPreview();
+    }
   }
 
   function removeGhost() {
@@ -233,12 +280,14 @@ export function mountAccessoriesWindow({
     win.hidden = false;
     if (!hasPlaced) placeInitial();
     render();
+    preview3d?.start();
   }
 
   function close() {
     if (!isOpen) return;
     isOpen = false;
     win.hidden = true;
+    preview3d?.stop();
     removeGhost();
     activeDragAccId = null;
     onDragEnd?.();
@@ -339,8 +388,22 @@ export function mountAccessoriesWindow({
     }
   });
 
+  win.addEventListener('pointerover', (e) => {
+    const card = e.target.closest('[data-acc-drag-id]');
+    if (card && card.dataset.accDragId !== previewAccId) {
+      previewAccId = card.dataset.accDragId;
+      syncPreview();
+    }
+  });
+
   win.addEventListener('input', (e) => {
     e.stopPropagation();
+    if (e.target.id === 'acc-jp-scrub' && preview3d) {
+      preview3d.setExplosionManual(Number(e.target.value) / 100);
+      const btn = win.querySelector('#acc-jp-play');
+      if (btn) btn.textContent = '▶ Play';
+      return;
+    }
     if (e.target.dataset.accPriceId) {
       setAccessoryUnitPrice(e.target.dataset.accPriceId, e.target.value);
     }
@@ -356,6 +419,11 @@ export function mountAccessoriesWindow({
 
   win.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (e.target.closest('#acc-jp-play') && preview3d) {
+      preview3d.setPlaying(!preview3d.isPlaying());
+      syncPreview();
+      return;
+    }
     if (e.target.closest('[data-acc-close]')) {
       close();
       return;

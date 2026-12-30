@@ -709,6 +709,11 @@ export function mountSidebar(container, callbacks) {
                 <button type="button" id="sb-remove-cell" class="btn-ghost-danger sb-remove-cell-btn" title="Remove selected cell">Remove Cell</button>
               </div>
 
+              <div id="sb-cell-sheets-wrap" class="sb-cell-sheets-wrap" hidden>
+                <div class="sb-cell-sheets-head">Add / Remove Sheet on Cell Face</div>
+                <div id="sb-cell-sheets-grid" class="sb-cell-sheets-grid"></div>
+              </div>
+
               <div class="field">
                 <label>Partition axis</label>
                 <div class="seg-group" id="axis-group">
@@ -810,11 +815,16 @@ export function mountSidebar(container, callbacks) {
                     ${buildFamilyOptionsHtml('', true)}
                   </select>
                   <div id="batch-acrylic-color" hidden></div>
+                  <div class="panel-group-assign-row">
+                    <input type="text" id="batch-group-name" class="unit-price-input" style="flex:1; width:auto;" placeholder="Group name (e.g. Shelves)" title="Assign a shared group name to all checked sheets" />
+                    <button type="button" id="btn-batch-group" class="panel-fold-btn">Group Selected</button>
+                  </div>
                   <div class="panel-batch-actions">
                     <button type="button" id="btn-batch-apply" class="btn-ink">Apply to Selected</button>
                     <button type="button" id="btn-batch-delete" class="btn-danger">Delete</button>
                   </div>
                 </div>
+                <div id="panel-groups-bar" class="panel-groups-bar" hidden></div>
               </div>
               <div id="panel-list" class="panel-list"></div>
             </div>
@@ -917,6 +927,8 @@ export function mountSidebar(container, callbacks) {
     cellSelect: container.querySelector('#cell-select'),
     sbMergeRow: container.querySelector('#sb-merge-row'),
     sbRemoveCell: container.querySelector('#sb-remove-cell'),
+    sbCellSheetsWrap: container.querySelector('#sb-cell-sheets-wrap'),
+    sbCellSheetsGrid: container.querySelector('#sb-cell-sheets-grid'),
     axisButtons: [...container.querySelectorAll('#axis-group button')],
     ratioSlider: container.querySelector('#split-ratio'),
     ratioReadout: container.querySelector('#ratio-readout'),
@@ -946,6 +958,9 @@ export function mountSidebar(container, callbacks) {
     btnPanelsCollapseAll: container.querySelector('#btn-panels-collapse-all'),
     btnPanelsExpandAll: container.querySelector('#btn-panels-expand-all'),
     panelBatchControls: container.querySelector('#panel-batch-controls'),
+    panelGroupsBar: container.querySelector('#panel-groups-bar'),
+    batchGroupName: container.querySelector('#batch-group-name'),
+    batchGroupBtn: container.querySelector('#btn-batch-group'),
     batchMount: container.querySelector('#batch-mount'),
     batchMaterial: container.querySelector('#batch-material'),
     batchThickness: container.querySelector('#batch-thickness'),
@@ -1088,6 +1103,43 @@ export function mountSidebar(container, callbacks) {
   el.sbMergeRow?.addEventListener('mouseleave', () => {
     callbacks.onHoverMergeCell?.(null);
   });
+  el.sbCellSheetsGrid?.addEventListener('click', (e) => {
+    const addBtn = e.target.closest('[data-cell-add-opening]');
+    if (addBtn) {
+      callbacks.onAddCellOpening?.(addBtn.dataset.cellAddOpening);
+      return;
+    }
+    const delBtn = e.target.closest('[data-cell-del-opening]');
+    if (delBtn) {
+      callbacks.onDeleteCellOpening?.(delBtn.dataset.cellDelOpening);
+    }
+  });
+
+  el.batchGroupBtn?.addEventListener('click', () => {
+    const ids = [...checkedPanelIds];
+    if (ids.length === 0) return;
+    const gName = (el.batchGroupName?.value || '').trim();
+    callbacks.onGroupPanels?.(ids, gName);
+  });
+
+  el.panelGroupsBar?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-select-group-key]');
+    if (!chip) return;
+    const mode = chip.dataset.selectGroupMode;
+    const val = chip.dataset.selectGroupKey;
+    checkedPanelIds.clear();
+    for (const p of lastRenderedPanels) {
+      if (mode === 'named' && (p.groupName || '') === val) checkedPanelIds.add(p.id);
+      else if (mode === 'type' && `${p.materialId}|${p.thickness}|${p.mount}` === val) checkedPanelIds.add(p.id);
+    }
+    syncBatchToolbar();
+    el.panelList.querySelectorAll('[data-check-panel]').forEach((cb) => {
+      const checked = checkedPanelIds.has(cb.dataset.checkPanel);
+      cb.checked = checked;
+      cb.closest('.panel-card')?.classList.toggle('is-checked', checked);
+    });
+  });
+
   el.sbRemoveCell?.addEventListener('click', () => {
     if (el.cellSelect.value) callbacks.onRemoveCell(el.cellSelect.value);
   });
@@ -1521,6 +1573,7 @@ export function mountSidebar(container, callbacks) {
     selectedPanelId,
     activeTemplateId,
     mergeNeighbors = [],
+    cellOpenings = [],
     getMergeableOverlays,
     legInfo,
     preview,
@@ -1606,6 +1659,22 @@ export function mountSidebar(container, callbacks) {
       el.sbRemoveCell.disabled = !selectedCellId || topology.cells.length <= 1;
     }
 
+    if (el.sbCellSheetsWrap && el.sbCellSheetsGrid) {
+      if (selectedCellId && cellOpenings.length > 0) {
+        el.sbCellSheetsWrap.hidden = false;
+        el.sbCellSheetsGrid.innerHTML = cellOpenings
+          .map((op) =>
+            op.hasPanel
+              ? `<button type="button" class="cell-sheet-chip has-sheet" data-cell-del-opening="${op.key}" title="Remove sheet from ${op.label} (${op.clearText})">✓ ${op.label.split(' ')[0]} · ×</button>`
+              : `<button type="button" class="cell-sheet-chip" data-cell-add-opening="${op.key}" title="Add sheet to ${op.label} (${op.clearText})">+ ${op.label.split(' ')[0]}${op.railCount === 3 ? ' (3R)' : ''}</button>`
+          )
+          .join('');
+      } else {
+        el.sbCellSheetsWrap.hidden = true;
+        el.sbCellSheetsGrid.innerHTML = '';
+      }
+    }
+
     updatePreviewReadout(topology, selectedCellId, preview, showSplitGuide);
 
     if (el.partsKpiBars) el.partsKpiBars.textContent = `${bom.totalBars}`;
@@ -1625,6 +1694,35 @@ export function mountSidebar(container, callbacks) {
     }
     for (const id of [...collapsedPanelIds]) {
       if (!activeIds.has(id)) collapsedPanelIds.delete(id);
+    }
+
+    if (el.panelGroupsBar) {
+      const namedGroups = new Map();
+      const typeGroups = new Map();
+      for (const p of lastRenderedPanels) {
+        if (p.groupName) {
+          namedGroups.set(p.groupName, (namedGroups.get(p.groupName) || 0) + 1);
+        }
+        const tKey = `${p.materialId}|${p.thickness}|${p.mount}`;
+        const tLbl = `${getFamilyForMaterialId(p.materialId).name.split(' ')[0]} ${p.thickness || ''}mm · ${p.mount}`;
+        if (!typeGroups.has(tKey)) typeGroups.set(tKey, { label: tLbl, count: 0 });
+        typeGroups.get(tKey).count += 1;
+      }
+      const chips = [];
+      for (const [gn, cnt] of namedGroups.entries()) {
+        chips.push(
+          `<button type="button" class="pg-chip is-named" data-select-group-mode="named" data-select-group-key="${gn.replaceAll('"', '&quot;')}" title="Select all panels in group '${gn}'">Group: ${gn} (${cnt})</button>`
+        );
+      }
+      for (const [tk, info] of typeGroups.entries()) {
+        if (info.count >= 2) {
+          chips.push(
+            `<button type="button" class="pg-chip" data-select-group-mode="type" data-select-group-key="${tk}" title="Select all ${info.count} panels of this type">${info.label} (${info.count})</button>`
+          );
+        }
+      }
+      el.panelGroupsBar.hidden = chips.length === 0;
+      el.panelGroupsBar.innerHTML = chips.join('');
     }
 
     el.bomPanelsTitle.textContent = `Panels (${bom.panels.length})`;
@@ -1654,6 +1752,7 @@ export function mountSidebar(container, callbacks) {
               <div class="panel-card-left">
                 <input type="checkbox" class="panel-chk" data-check-panel="${p.id}" ${isChecked ? 'checked' : ''} aria-label="Select Panel ${p.label}" />
                 <strong>Panel ${p.label}</strong>
+                ${p.groupName ? `<span class="panel-grp-badge">${p.groupName}</span>` : ''}
                 ${miniSwatch}
               </div>
               <div class="panel-actions">
