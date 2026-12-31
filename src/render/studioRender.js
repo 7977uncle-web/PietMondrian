@@ -7,7 +7,10 @@
 // - High-res 2x/4x PNG snapshot & binary .glb export via GLTFExporter
 
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { N8AOPass } from 'n8ao';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { calculatePanelCut, resolveOverlayLayouts, computeFlushArmGeometry } from '../core/panels.js';
 import { validateStructureAndJoints } from '../core/joints.js';
@@ -53,28 +56,107 @@ export const STUDIO_ALUMINUM_FINISHES = {
   silver: {
     id: 'silver',
     label: 'Silver',
-    color: 0xd6dce3,
-    metalness: 0.88,
-    roughness: 0.28,
-    envMapIntensity: 1.2,
-    braceColor: 0xbcc4ce,
-    braceMetalness: 0.82,
-    braceRoughness: 0.34,
-    boltColor: 0x3b4048,
+    color: 0x9aa3ae,
+    metalness: 0.84,
+    roughness: 0.3,
+    envMapIntensity: 0.82,
+    braceColor: 0x828b96,
+    braceMetalness: 0.8,
+    braceRoughness: 0.35,
+    boltColor: 0x262a30,
   },
   black: {
     id: 'black',
     label: 'Matte Black',
-    color: 0x24272d,
-    metalness: 0.76,
-    roughness: 0.42,
-    envMapIntensity: 1.05,
-    braceColor: 0x1d2025,
-    braceMetalness: 0.72,
-    braceRoughness: 0.44,
-    boltColor: 0x9aa2ad,
+    color: 0x121418,
+    metalness: 0.42,
+    roughness: 0.46,
+    envMapIntensity: 0.55,
+    braceColor: 0x0e1014,
+    braceMetalness: 0.38,
+    braceRoughness: 0.48,
+    boltColor: 0x7c8490,
   },
 };
+
+/**
+ * Build a photographic architectural softbox studio HDRI environment map
+ * with dark studio negative-fill walls + controlled softbox highlights so
+ * anodized silver reads as rich metallic silver (not white) and matte black
+ * stays deep charcoal-black with crisp edge speculars.
+ */
+export function createStudioSoftboxEnv(renderer) {
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x5a5f68);
+
+  // Mid-dark studio walls (photographer's negative fill) so metal reflects rich contrast
+  const roomGeo = new THREE.BoxGeometry(20, 12, 20);
+  const roomMats = [
+    new THREE.MeshBasicMaterial({ color: 0x6a707a, side: THREE.BackSide }), // +X
+    new THREE.MeshBasicMaterial({ color: 0x5c6370, side: THREE.BackSide }), // -X
+    new THREE.MeshBasicMaterial({ color: 0x9ea3ad, side: THREE.BackSide }), // +Y ceiling
+    new THREE.MeshBasicMaterial({ color: 0x2d3036, side: THREE.BackSide }), // -Y floor bounce
+    new THREE.MeshBasicMaterial({ color: 0x747a84, side: THREE.BackSide }), // +Z
+    new THREE.MeshBasicMaterial({ color: 0x4b5059, side: THREE.BackSide }), // -Z
+  ];
+  const room = new THREE.Mesh(roomGeo, roomMats);
+  envScene.add(room);
+
+  const addSoftbox = (w, h, color, intensity, pos, target) => {
+    const c = new THREE.Color(color).multiplyScalar(intensity);
+    const mat = new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide });
+    const geo = new THREE.PlaneGeometry(w, h);
+    const panel = new THREE.Mesh(geo, mat);
+    panel.position.set(...pos);
+    panel.lookAt(...target);
+    envScene.add(panel);
+    return { geo, mat };
+  };
+
+  const panels = [
+    // Warm overhead main key softbox (controlled intensity so silver never blows out)
+    addSoftbox(7.5, 4.8, 0xfffaf2, 1.85, [3.5, 5.6, 3.2], [0, 0, 0]),
+    // Cool-tinted left fill softbox
+    addSoftbox(6.5, 4.2, 0xd8e6ff, 1.05, [-8.5, 2.4, 2.5], [0, 0, 0]),
+    // Narrow high-contrast rim strip for crisp metallic edge highlights
+    addSoftbox(10, 1.6, 0xffffff, 1.65, [-1.5, 4.2, -8.5], [0, 0, 0]),
+    // Subtle right specular kicker
+    addSoftbox(3.5, 2.4, 0xfff5e8, 0.95, [8.6, 2.6, -2.0], [0, 0, 0]),
+  ];
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const envRT = pmrem.fromScene(envScene, 0.032);
+  pmrem.dispose();
+
+  roomGeo.dispose();
+  roomMats.forEach((m) => m.dispose());
+  panels.forEach((p) => {
+    p.geo.dispose();
+    p.mat.dispose();
+  });
+
+  return envRT;
+}
+
+function createContactShadowTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const cx = size / 2;
+  const grad = ctx.createRadialGradient(cx, cx, size * 0.08, cx, cx, size * 0.5);
+  grad.addColorStop(0, 'rgba(15, 17, 22, 0.55)');
+  grad.addColorStop(0.45, 'rgba(15, 17, 22, 0.28)');
+  grad.addColorStop(0.78, 'rgba(15, 17, 22, 0.07)');
+  grad.addColorStop(1, 'rgba(15, 17, 22, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
 
 // --- Procedural PBR Canvas Textures ---
 
@@ -142,50 +224,94 @@ function createWoodTextures({ baseHex, grainHex, darkHex, seed = 101 }) {
   bumpCanvas.height = h;
   const bCtx = bumpCanvas.getContext('2d');
 
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rCtx = roughCanvas.getContext('2d');
+
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, w, h);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, w, h);
+  rCtx.fillStyle = '#a8a8a8';
+  rCtx.fillRect(0, 0, w, h);
 
   const rand = seededRand(seed);
 
-  // Subtle multi-band wood grain fibers
-  for (let y = 0; y < h; y += 2) {
-    const wave = Math.sin(y * 0.045) * 8 + Math.sin(y * 0.13 + 1.4) * 3;
-    const alpha = 0.06 + rand() * 0.14;
-    ctx.strokeStyle = rand() > 0.25 ? grainHex : darkHex;
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = 1 + rand() * 1.8;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(w * 0.33, y + wave, w * 0.66, y - wave * 0.7, w, y + (rand() - 0.5) * 4);
-    ctx.stroke();
-
-    const bv = Math.floor(110 + rand() * 38);
-    bCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
-    bCtx.globalAlpha = 0.35;
-    bCtx.lineWidth = 1.2;
-    bCtx.beginPath();
-    bCtx.moveTo(0, y);
-    bCtx.bezierCurveTo(w * 0.33, y + wave, w * 0.66, y - wave * 0.7, w, y);
-    bCtx.stroke();
+  // Broad plank tonal variation bands
+  for (let i = 0; i < 18; i++) {
+    const y0 = rand() * h;
+    const bandH = 14 + rand() * 44;
+    ctx.fillStyle = rand() > 0.5 ? grainHex : darkHex;
+    ctx.globalAlpha = 0.04 + rand() * 0.06;
+    ctx.fillRect(0, y0, w, bandH);
   }
 
-  // Soft cathedral rings
-  ctx.globalAlpha = 0.09;
-  for (let i = 0; i < 6; i++) {
+  // Multi-frequency layered wood grain fibers + matching roughness variation
+  for (let y = 0; y < h; y += 1.5) {
+    const wave =
+      Math.sin(y * 0.038 + seed) * 9 +
+      Math.sin(y * 0.11 + 1.4) * 3.5 +
+      Math.cos(y * 0.27) * 1.4;
+    const isDark = rand() > 0.72;
+    const alpha = (isDark ? 0.12 : 0.05) + rand() * 0.12;
+    ctx.strokeStyle = isDark ? darkHex : grainHex;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 0.7 + rand() * 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.bezierCurveTo(w * 0.33, y + wave, w * 0.66, y - wave * 0.65, w, y + (rand() - 0.5) * 4);
+    ctx.stroke();
+
+    const bv = Math.floor(104 + rand() * 48);
+    bCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.globalAlpha = 0.38;
+    bCtx.lineWidth = 1.1;
+    bCtx.beginPath();
+    bCtx.moveTo(0, y);
+    bCtx.bezierCurveTo(w * 0.33, y + wave, w * 0.66, y - wave * 0.65, w, y);
+    bCtx.stroke();
+
+    // Darker latewood bands slightly smoother than open pores
+    const rv = isDark ? Math.floor(125 + rand() * 25) : Math.floor(165 + rand() * 42);
+    rCtx.strokeStyle = `rgb(${rv},${rv},${rv})`;
+    rCtx.globalAlpha = 0.45;
+    rCtx.lineWidth = 1.2;
+    rCtx.beginPath();
+    rCtx.moveTo(0, y);
+    rCtx.bezierCurveTo(w * 0.33, y + wave, w * 0.66, y - wave * 0.65, w, y);
+    rCtx.stroke();
+  }
+
+  // Fine wood pores (micro dark dashes)
+  for (let i = 0; i < 650; i++) {
+    const px = rand() * w;
+    const py = rand() * h;
+    const plen = 3 + rand() * 14;
+    ctx.fillStyle = darkHex;
+    ctx.globalAlpha = 0.08 + rand() * 0.1;
+    ctx.fillRect(px, py, plen, 1);
+    rCtx.fillStyle = '#dcdcdc';
+    rCtx.globalAlpha = 0.35;
+    rCtx.fillRect(px, py, plen, 1);
+  }
+
+  // Soft cathedral growth rings
+  ctx.globalAlpha = 0.08;
+  for (let i = 0; i < 7; i++) {
     const cx = rand() * w;
     const cy = rand() * h;
-    for (let r = 18; r < 140; r += 16) {
+    for (let r = 16; r < 150; r += 14) {
       ctx.strokeStyle = darkHex;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.ellipse(cx, cy, r * 2.4, r * 0.35, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy, r * 2.5, r * 0.32, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
   }
   ctx.globalAlpha = 1;
   bCtx.globalAlpha = 1;
+  rCtx.globalAlpha = 1;
 
   const map = new THREE.CanvasTexture(colorCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -198,7 +324,12 @@ function createWoodTextures({ baseHex, grainHex, darkHex, seed = 101 }) {
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.anisotropy = 4;
 
-  return { map, bumpMap };
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = 4;
+
+  return { map, bumpMap, roughnessMap };
 }
 
 function createFrostedBumpMap() {
@@ -383,6 +514,10 @@ export function createStudioRenderer(scene, renderer, camera) {
 
   let enabled = false;
   let envRT = null;
+  let composer = null;
+  let gtaoPass = null;
+  let contactShadowTex = null;
+  let contactShadowMesh = null;
   let settings = {
     aluminumFinish: 'silver', // 'silver' | 'black'
     backdrop: 'paper',        // 'paper' | 'white' | 'charcoal'
@@ -450,12 +585,45 @@ export function createStudioRenderer(scene, renderer, camera) {
     if (resourcesReady) return;
     resourcesReady = true;
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    pmrem.compileEquirectangularShader();
-    const roomEnv = new RoomEnvironment();
-    envRT = pmrem.fromScene(roomEnv, 0.04);
-    roomEnv.dispose();
-    pmrem.dispose();
+    envRT = createStudioSoftboxEnv(renderer);
+
+    // Soft grounded floor contact shadow under the cabinet footprint
+    contactShadowTex = createContactShadowTexture();
+    const csGeo = new THREE.PlaneGeometry(1, 1);
+    csGeo.rotateX(-Math.PI / 2);
+    sharedGeos.add(csGeo);
+    const csMat = new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    sharedMats.add(csMat);
+    contactShadowMesh = new THREE.Mesh(csGeo, csMat);
+    contactShadowMesh.position.y = -0.06;
+    contactShadowMesh.renderOrder = 1;
+    backdropGroup.add(contactShadowMesh);
+
+    // Real-time N8AO Ambient Occlusion composer (darkens T-slots, corner braces, and shelf seams)
+    const size = new THREE.Vector2();
+    renderer.getSize(size);
+    const w = Math.max(2, Math.round(size.x));
+    const h = Math.max(2, Math.round(size.y));
+    composer = new EffectComposer(renderer);
+    composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    composer.setSize(w, h);
+    composer.addPass(new RenderPass(scene, camera));
+
+    gtaoPass = new N8AOPass(scene, camera, w, h);
+    gtaoPass.configuration.aoRadius = 38;
+    gtaoPass.configuration.distanceFalloff = 1.2;
+    gtaoPass.configuration.intensity = 1.85;
+    gtaoPass.configuration.aoSamples = 16;
+    gtaoPass.configuration.denoiseSamples = 8;
+    gtaoPass.configuration.denoiseRadius = 6;
+    gtaoPass.configuration.halfRes = false;
+    composer.addPass(gtaoPass);
+    composer.addPass(new OutputPass());
 
     brushedMaps = createBrushedMetalMaps();
     birchTex = createWoodTextures({
@@ -520,6 +688,9 @@ export function createStudioRenderer(scene, renderer, camera) {
     const bd = STUDIO_BACKDROPS[settings.backdrop] || STUDIO_BACKDROPS.paper;
     floorMat.color.setHex(bd.floorHex);
     shadowMat.opacity = bd.shadowOpacity;
+    if (contactShadowMesh) {
+      contactShadowMesh.material.opacity = settings.backdrop === 'charcoal' ? 0.62 : 0.38;
+    }
 
     if (enabled) {
       scene.background = new THREE.Color(bd.bgHex);
@@ -650,20 +821,22 @@ export function createStudioRenderer(scene, renderer, camera) {
         color: 0xffffff,
         map: birchTex.map,
         bumpMap: birchTex.bumpMap,
-        bumpScale: 0.22,
-        roughness: 0.62,
+        roughnessMap: birchTex.roughnessMap,
+        bumpScale: 0.24,
+        roughness: 0.68,
         metalness: 0.0,
-        envMapIntensity: 0.55,
+        envMapIntensity: 0.65,
       });
     } else if (matId.startsWith('walnut')) {
       mat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: walnutTex.map,
         bumpMap: walnutTex.bumpMap,
-        bumpScale: 0.25,
-        roughness: 0.52,
+        roughnessMap: walnutTex.roughnessMap,
+        bumpScale: 0.26,
+        roughness: 0.56,
         metalness: 0.0,
-        envMapIntensity: 0.65,
+        envMapIntensity: 0.75,
       });
     } else if (matId.startsWith('melamine_white')) {
       mat = new THREE.MeshPhysicalMaterial({
@@ -1058,10 +1231,14 @@ export function createStudioRenderer(scene, renderer, camera) {
     box.getSize(size);
     const span = Math.max(size.x, size.y, size.z, 400);
 
-    // Seat studio floor cleanly under lowest point (usually y = 0)
+    // Seat studio floor & soft contact shadow cleanly under lowest point (usually y = 0)
     const floorY = Math.min(0, box.min.y);
     floorMesh.position.set(center.x, floorY - 0.35, center.z);
     shadowPlane.position.set(center.x, floorY - 0.1, center.z);
+    if (contactShadowMesh) {
+      contactShadowMesh.position.set(center.x, floorY - 0.05, center.z);
+      contactShadowMesh.scale.set(Math.max(120, size.x * 1.28), 1, Math.max(120, size.z * 1.28));
+    }
 
     // Key light (soft architectural 45° top-front-right)
     keyLight.position.set(center.x + span * 1.35, floorY + span * 2.1, center.z + span * 1.45);
@@ -1114,8 +1291,24 @@ export function createStudioRenderer(scene, renderer, camera) {
       renderer.toneMappingExposure = 1.0;
       scene.environment = null;
       scene.fog = null;
-      scene.background = new THREE.Color(0xeae8e2);
+      scene.background = new THREE.Color(0xf2f2f4);
     }
+  }
+
+  function resize(w, h) {
+    if (!composer || w <= 0 || h <= 0) return;
+    composer.setSize(Math.round(w), Math.round(h));
+    if (gtaoPass) gtaoPass.setSize(Math.round(w), Math.round(h));
+  }
+
+  function render() {
+    if (!enabled) return false;
+    if (composer) {
+      composer.render();
+      return true;
+    }
+    renderer.render(scene, camera);
+    return true;
   }
 
   function updateSettings(patch, frames, opts = {}) {
@@ -1141,15 +1334,20 @@ export function createStudioRenderer(scene, renderer, camera) {
     const clampedScale = Math.min(targetW / Math.max(1, prevSize.x), targetH / Math.max(1, prevSize.y));
 
     try {
+      const w = Math.max(1, Math.round(prevSize.x * clampedScale));
+      const h = Math.max(1, Math.round(prevSize.y * clampedScale));
       renderer.setPixelRatio(1);
-      renderer.setSize(
-        Math.max(1, Math.round(prevSize.x * clampedScale)),
-        Math.max(1, Math.round(prevSize.y * clampedScale)),
-        false
-      );
+      renderer.setSize(w, h, false);
       camera.aspect = prevSize.x / Math.max(1, prevSize.y);
       camera.updateProjectionMatrix();
-      renderer.render(scene, camera);
+      if (composer) {
+        composer.setPixelRatio(1);
+        composer.setSize(w, h);
+        if (gtaoPass) gtaoPass.setSize(w, h);
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
 
       const dataUrl = renderer.domElement.toDataURL('image/png');
       const a = document.createElement('a');
@@ -1164,7 +1362,14 @@ export function createStudioRenderer(scene, renderer, camera) {
       renderer.setSize(prevSize.x, prevSize.y, false);
       camera.aspect = prevSize.x / Math.max(1, prevSize.y);
       camera.updateProjectionMatrix();
-      renderer.render(scene, camera);
+      if (composer) {
+        composer.setPixelRatio(prevPR);
+        composer.setSize(prevSize.x, prevSize.y);
+        if (gtaoPass) gtaoPass.setSize(prevSize.x, prevSize.y);
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
     }
   }
 
@@ -1206,9 +1411,14 @@ export function createStudioRenderer(scene, renderer, camera) {
     brushedMaps?.bumpMap?.dispose();
     birchTex?.map?.dispose();
     birchTex?.bumpMap?.dispose();
+    birchTex?.roughnessMap?.dispose();
     walnutTex?.map?.dispose();
     walnutTex?.bumpMap?.dispose();
+    walnutTex?.roughnessMap?.dispose();
     frostedBump?.dispose();
+    contactShadowTex?.dispose();
+    gtaoPass?.dispose?.();
+    composer?.dispose?.();
     envRT?.dispose();
     scene.remove(studioRoot);
   }
@@ -1219,6 +1429,8 @@ export function createStudioRenderer(scene, renderer, camera) {
     setEnabled,
     rebuild,
     updateSettings,
+    resize,
+    render,
     exportPNG,
     exportGLB,
     dispose,

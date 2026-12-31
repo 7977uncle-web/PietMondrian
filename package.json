@@ -12,6 +12,8 @@
     "vite": "^8.4.5"
   },
   "dependencies": {
+    "n8ao": "^2.1.2",
+    "postprocessing": "^6.39.6",
     "three": "^0.188.0"
   }
 }

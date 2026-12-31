@@ -6,7 +6,7 @@ import { getCellFaceSpec } from '../core/cellSheets.js';
 import { createNodeTools } from './nodeTools3d.js';
 import { createBraceRenderer } from './braceGeometry3d.js';
 import { createBitonalClashTexture } from './clashPattern3d.js';
-import { createStudioRenderer } from './studioRender.js';
+import { createStudioRenderer, createStudioSoftboxEnv } from './studioRender.js';
 import { getFloorLegNodes, getTopologyFootLiftMm } from '../core/accessories.js';
 
 // Panel / Sheet tone = YELLOW (distinct shades for slot / flush / overlay)
@@ -159,20 +159,25 @@ export function mountViewport3D(
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(container.clientWidth, container.clientHeight);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
   container.innerHTML = '';
   container.appendChild(renderer.domElement);
+
+  const cadEnvRT = createStudioSoftboxEnv(renderer);
+  scene.environment = cadEnvRT.texture;
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
 
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.85);
+  const ambientLight = new THREE.HemisphereLight(0xffffff, 0xd8dce4, 0.72);
   scene.add(ambientLight);
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.05);
+  const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.15);
   keyLight.position.set(1400, 2000, 1600);
   scene.add(keyLight);
 
-  const fillLight = new THREE.DirectionalLight(0xdfe8f6, 0.5);
+  const fillLight = new THREE.DirectionalLight(0xdce8fa, 0.55);
   fillLight.position.set(-1200, 700, -1000);
   scene.add(fillLight);
 
@@ -182,15 +187,15 @@ export function mountViewport3D(
   axes.position.set(0, 1, 0);
   scene.add(axes);
 
-  const edgeLineMat = new THREE.LineBasicMaterial({ color: 0x1c212b });
-  const panelEdgeMat = new THREE.LineBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.32 });
+  const edgeLineMat = new THREE.LineBasicMaterial({ color: 0x262b36, transparent: true, opacity: 0.65 });
+  const panelEdgeMat = new THREE.LineBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.28 });
 
   const barMaterials = {
-    post: new THREE.MeshStandardMaterial({ color: 0xbac3ce, metalness: 0.38, roughness: 0.36 }),
-    frame: new THREE.MeshStandardMaterial({ color: 0xa6b1bf, metalness: 0.38, roughness: 0.38 }),
-    partition: new THREE.MeshStandardMaterial({ color: 0x8794a5, metalness: 0.35, roughness: 0.42 }),
-    shared: new THREE.MeshStandardMaterial({ color: 0xeab308, metalness: 0.2, roughness: 0.32 }),
-    inactive: new THREE.MeshStandardMaterial({ color: 0x8c8a83, metalness: 0.25, roughness: 0.5 }),
+    post: new THREE.MeshStandardMaterial({ color: 0x9aa4b2, metalness: 0.58, roughness: 0.32, envMapIntensity: 0.72 }),
+    frame: new THREE.MeshStandardMaterial({ color: 0x8b96a6, metalness: 0.56, roughness: 0.34, envMapIntensity: 0.68 }),
+    partition: new THREE.MeshStandardMaterial({ color: 0x768292, metalness: 0.52, roughness: 0.38, envMapIntensity: 0.64 }),
+    shared: new THREE.MeshStandardMaterial({ color: 0xeab308, metalness: 0.25, roughness: 0.30, envMapIntensity: 0.6 }),
+    inactive: new THREE.MeshStandardMaterial({ color: 0x888f98, metalness: 0.32, roughness: 0.48, envMapIntensity: 0.48 }),
   };
 
   const panelMaterials = {
@@ -2726,6 +2731,7 @@ setHoveredRailGizmo(null);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    studioRenderer.resize(w, h);
   });
   resizeObserver.observe(container);
 
@@ -2744,6 +2750,7 @@ setHoveredRailGizmo(null);
     y: (-proj.y * 0.5 + 0.5) * rect.height,
   });
 }
+    if (renderMode === 'studio' && studioRenderer.render()) return;
     renderer.render(scene, camera);
   }
   animate();
@@ -2795,6 +2802,12 @@ setHoveredRailGizmo(null);
     cutPreviewGroup.visible = !isStudio;
 
     studioRenderer.setEnabled(isStudio, getAllFramesForStudio(), lastOpts);
+    if (!isStudio) {
+      scene.environment = cadEnvRT.texture;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.06;
+      scene.background = new THREE.Color(0xf2f2f4);
+    }
   }
 
   function clearRailCutPreview() {
