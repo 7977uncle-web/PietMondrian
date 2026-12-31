@@ -147,7 +147,7 @@ export function mountViewport3D(
   } = {}
 ) {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xeae8e2);
+  scene.background = new THREE.Color(0xf2f2f4);
 
   const camera = new THREE.PerspectiveCamera(
     42,

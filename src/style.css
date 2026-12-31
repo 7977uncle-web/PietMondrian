@@ -1,55 +1,69 @@
 /* ==========================================================================
-   PietMondrian — Semantic Swiss-Mondrian Design System
-   Domain-coded colour tones + tonal shades + crisp 1px black borderlines:
-     - Cell         = BLUE   (#1D4ED8 / #EDF3FE / #DCE7FD)
-     - Rail         = RED    (#E03C24 / #FDF0EE / #FADED9)
-     - Panel/Sheet  = YELLOW (#EAB308 / #FEFBE6 / #FCF3C2)
-     - Cabinet/Base = INK    (#111111 / #FFFFFF / #F2F0E8)
-     - Node         = WHITE circle with BLACK perimeter
-   Typography: Helvetica Neue / Helvetica everywhere (zero Arial).
+   PietMondrian — Pure Swiss Design System
+   Braun / Dieter Rams / Vitsoe industrial precision:
+     - Surfaces : Pure White #FFFFFF & Cool Neutral #F7F7F8 (#F2F2F4 viewport)
+     - Ink      : #111113 / #52525B / #8E8E98
+     - Hairlines: 1px #E2E2E6 / #D4D4D8 (no heavy black boxes)
+     - Accent   : International Orange #FF4F00 (single deliberate accent)
+     - Domain   : Cell (#1D4ED8), Rail (#E03C24), Panel (#EAB308) on 3D & dots
+   Typography  : Helvetica Neue / Helvetica, tabular-nums everywhere.
    ========================================================================== */
 
 :root {
-  /* Core paper, surface & ink */
-  --paper: #f7f6f2;
+  /* Core Pure Swiss surfaces & ink (zero warm beige) */
+  --paper: #f7f7f8;
   --surface: #ffffff;
-  --surface-alt: #f0eee7;
-  --viewport-bg: #eae8e2;
+  --surface-alt: #f2f2f4;
+  --surface-hover: #ececef;
+  --viewport-bg: #f2f2f4;
 
-  --ink: #111111;
-  --ink-2: #44433e;
-  --ink-3: #78766f;
+  --ink: #111113;
+  --ink-2: #52525b;
+  --ink-3: #8e8e98;
+  --ink-muted: #6e6e78;
 
-  /* Crisp 1px black structural border + subtle inner hairline */
-  --border: #111111;
-  --rule: #c9c6bc;
-  --rule-strong: #111111;
+  /* Modern architectural hairlines */
+  --border: #e2e2e6;
+  --border-strong: #d4d4d8;
+  --rule: #e4e4e7;
+  --rule-strong: #d4d4d8;
 
-  /* CELL = BLUE tone family */
+  /* Single deliberate Swiss accent: International Orange */
+  --accent: #ff4f00;
+  --accent-hover: #e04400;
+  --accent-soft: #fff1eb;
+  --accent-ink: #b83700;
+
+  /* Precision geometry & soft studio elevation */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --shadow-sm: 0 1px 2px rgba(17, 17, 19, 0.05);
+  --shadow-md: 0 6px 24px rgba(17, 17, 19, 0.08), 0 1px 3px rgba(17, 17, 19, 0.05);
+  --shadow-lg: 0 18px 44px rgba(17, 17, 19, 0.14), 0 2px 6px rgba(17, 17, 19, 0.06);
+
+  /* Semantic domain colours (for 3D geometry & 4-6px UI indicator dots) */
   --blue: #1d4ed8;
   --blue-hover: #173fb3;
-  --blue-bg: #eef3fe;
-  --blue-sub: #dce7fd;
-  --blue-soft: #dce7fd;
-  --blue-ink: #12318c;
+  --blue-bg: #f7f7f8;
+  --blue-sub: #f0f0f3;
+  --blue-soft: #eef2ff;
+  --blue-ink: #1d4ed8;
 
-  /* RAIL = RED tone family */
   --red: #e03c24;
   --red-hover: #c22e18;
-  --red-bg: #fdf1ef;
-  --red-sub: #fadfd9;
-  --red-soft: #fadfd9;
-  --red-ink: #8f1d0d;
+  --red-bg: #f7f7f8;
+  --red-sub: #f0f0f3;
+  --red-soft: #fef2f2;
+  --red-ink: #c22e18;
 
-  /* PANEL / SHEET = YELLOW tone family */
   --yellow: #eab308;
   --yellow-hover: #d19e04;
-  --yellow-bg: #fefbe8;
-  --yellow-sub: #fcf1be;
-  --yellow-soft: #fcf1be;
-  --yellow-ink: #634800;
+  --yellow-bg: #f7f7f8;
+  --yellow-sub: #f0f0f3;
+  --yellow-soft: #fefce8;
+  --yellow-ink: #854d0e;
 
-  /* CLASH / BUG = Bitonal RED + YELLOW alternating stripes (opaque, distinct from solid red rail) */
+  /* CLASH / BUG = Bitonal RED + YELLOW alternating stripes (opaque, distinct) */
   --clash-stripes: repeating-linear-gradient(
     -45deg,
     #e03c24 0px,
@@ -65,18 +79,18 @@
     #eab308 10px
   );
 
-  /* Secondary functional green (only where keep/snap distinction is needed) */
+  /* Secondary functional green */
   --green: #15803d;
   --green-hover: #116831;
-  --green-soft: #e6f5eb;
-  --green-ink: #10572a;
+  --green-soft: #ecfdf3;
+  --green-ink: #15803d;
 
   /* Pure Helvetica typography (no Arial) */
-  --font-sans: 'Helvetica Neue', Helvetica, sans-serif;
-  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --font-sans: 'Helvetica Neue', Helvetica, -apple-system, sans-serif;
+  --font-mono: 'Helvetica Neue', Helvetica, ui-monospace, 'SFMono-Regular', Menlo, monospace;
 
   /* Layout metrics */
-  --topbar-h: 44px;
+  --topbar-h: 46px;
   --statusbar-h: 28px;
   --sidebar-w: 344px;
 }
@@ -101,8 +115,9 @@ body,
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.42;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 button,
@@ -110,23 +125,25 @@ input,
 select {
   font-family: var(--font-sans);
   color: inherit;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
 }
 
 button {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--ink);
   padding: 6px 10px;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: -0.005em;
   cursor: pointer;
-  transition: background-color 90ms ease, color 90ms ease, border-color 90ms ease;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
 }
 
 button:hover:not(:disabled) {
-  background: var(--ink);
-  color: #ffffff;
+  background: var(--surface-alt);
+  border-color: #b8b8c0;
+  color: var(--ink);
 }
 
 button:disabled {
@@ -5721,6 +5738,815 @@ input[type='checkbox'] {
 .ctx-menu.panel-mode .ctx-head .ctx-sub {
   color: var(--ink);
   opacity: 0.78;
+}
+
+/* ============================================================================
+   PURE SWISS COMPONENT OVERHAUL (International Orange #FF4F00 + Hairline Grid)
+   ============================================================================ */
+
+/* Unified inline SVG icons + 6px domain indicator dots */
+.sw-ico {
+  display: inline-block;
+  vertical-align: -2px;
+  flex-shrink: 0;
+}
+
+.sw-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.sw-dot-cabinet { background: var(--ink); }
+.sw-dot-cell    { background: var(--blue); }
+.sw-dot-rail    { background: var(--red); }
+.sw-dot-panel   { background: var(--yellow); box-shadow: inset 0 0 0 1px rgba(17, 17, 19, 0.25); }
+.sw-dot-node    { background: #ffffff; box-shadow: inset 0 0 0 1.5px var(--ink); }
+.sw-dot-accent  { background: var(--accent); }
+
+/* Tabular numerics across all dimensions, inputs, and readouts */
+.mono,
+input[type="number"],
+.sw-dim-hero,
+.float-head-sub,
+.ri-open-sub,
+.bom-table td,
+.bom-stat-val {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signature Differentiator: Oversized Architectural Dimension Numerals */
+.sw-dim-hero {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 9px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.sw-dim-hero-val {
+  font-size: 22px;
+  font-weight: 300;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  color: var(--ink);
+}
+
+.sw-dim-hero-unit {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  margin-left: 3px;
+  letter-spacing: 0.01em;
+}
+
+.sw-dim-hero-meta {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Inputs & Selects — crisp architectural hairlines, International Orange focus */
+input[type="number"],
+input[type="text"],
+select {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  transition: border-color 110ms ease, box-shadow 110ms ease, background-color 110ms ease;
+}
+
+input[type="number"]:hover,
+input[type="text"]:hover,
+select:hover:not(:disabled) {
+  border-color: #b4b4be;
+}
+
+input[type="number"]:focus,
+input[type="text"]:focus,
+select:focus,
+select.is-open {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(255, 79, 0, 0.14);
+}
+
+/* Range sliders — slim Swiss track with International Orange thumb */
+input[type="range"] {
+  accent-color: var(--accent);
+}
+
+/* Primary Actions — International Orange #FF4F00 */
+.btn-primary,
+.ri-btn.primary,
+.tb-btn.primary,
+.tb-btn.bom-btn,
+.jdb-btn.primary,
+.bom-btn.primary,
+.adv-btn.primary {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: #ffffff !important;
+  font-weight: 600;
+}
+
+.btn-primary:hover:not(:disabled),
+.ri-btn.primary:hover:not(:disabled),
+.tb-btn.primary:hover:not(:disabled),
+.tb-btn.bom-btn:hover:not(:disabled),
+.jdb-btn.primary:hover:not(:disabled),
+.bom-btn.primary:hover:not(:disabled),
+.adv-btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover) !important;
+  border-color: var(--accent-hover) !important;
+  color: #ffffff !important;
+}
+
+/* Subtle danger actions — calm until hovered */
+.btn-danger,
+.ri-btn.del,
+.pi-btn.del {
+  background: var(--surface);
+  border-color: #e9c9c4;
+  color: #b92b18;
+  font-weight: 500;
+}
+
+.btn-danger:hover:not(:disabled),
+.ri-btn.del:hover:not(:disabled),
+.pi-btn.del:hover:not(:disabled) {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+/* ---------- Top Bar (Pure Swiss Header) ---------- */
+.top-bar,
+.topbar {
+  background: var(--surface) !important;
+  border-bottom: 1px solid var(--border) !important;
+  padding: 0 12px;
+  gap: 10px;
+}
+
+.brand-cell,
+.tb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 12px;
+  border-right: 1px solid var(--border) !important;
+}
+
+.brand-mark {
+  width: 8px !important;
+  height: 8px !important;
+  border-radius: 50% !important;
+  background: var(--accent) !important;
+  border: none !important;
+  display: inline-block !important;
+}
+
+.brand-mark > span {
+  display: none !important;
+}
+
+.tb-brand-name,
+.brand-title {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+  color: var(--ink) !important;
+}
+
+.tb-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+}
+
+.view-tabs,
+.tb-seg,
+.mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-alt) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-md) !important;
+  padding: 2px !important;
+  gap: 2px !important;
+}
+
+.view-tab,
+.tb-seg button,
+.mode-tabs button {
+  border: none !important;
+  background: transparent !important;
+  color: var(--ink-2) !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  padding: 4px 10px !important;
+  border-radius: 3px !important;
+  height: auto !important;
+}
+
+.view-tab:hover:not(.active),
+.tb-seg button:hover:not(.active),
+.mode-tabs button:hover:not(.active) {
+  color: var(--ink) !important;
+  background: rgba(17, 17, 19, 0.04) !important;
+}
+
+.view-tab.active,
+.tb-seg button.active,
+.mode-tabs button.active {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  font-weight: 600 !important;
+  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.08) !important;
+}
+
+.top-bom-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--accent) !important;
+  border: 1px solid var(--accent) !important;
+  color: #ffffff !important;
+  border-radius: var(--radius-sm) !important;
+  padding: 5px 11px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+}
+
+.top-bom-btn:hover {
+  background: var(--accent-hover) !important;
+  border-color: var(--accent-hover) !important;
+}
+
+.top-bom-kbd {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.2) !important;
+  color: #ffffff !important;
+  border: none !important;
+}
+
+.studio-dock {
+  background: var(--surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-md) !important;
+}
+
+.studio-seg {
+  background: var(--surface-alt) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-sm) !important;
+  padding: 2px;
+}
+
+.studio-seg button {
+  border: none !important;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.studio-seg button.active {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.08);
+}
+
+.studio-export-btn.primary {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: #ffffff !important;
+}
+
+.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+}
+
+.tb-btn:hover:not(:disabled) {
+  background: var(--surface-alt);
+  border-color: var(--border);
+  color: var(--ink);
+}
+
+.tb-btn.active {
+  background: var(--accent-soft);
+  border-color: rgba(255, 79, 0, 0.3);
+  color: var(--accent-ink);
+}
+
+/* ---------- Status Bar ---------- */
+.status-bar,
+.statusbar {
+  background: var(--surface) !important;
+  border-top: 1px solid var(--border) !important;
+  color: var(--ink-2) !important;
+  font-size: 11px;
+}
+
+/* ---------- Right Sidebar (Pure Swiss + 01-04 Folio Tabs) ---------- */
+.sidebar {
+  background: var(--surface) !important;
+  border-left: 1px solid var(--border) !important;
+}
+
+.sb-tabs,
+.sb-tabs-4 {
+  background: var(--paper) !important;
+  border-bottom: 1px solid var(--border) !important;
+  gap: 0;
+  padding: 0;
+}
+
+.sb-tab,
+.sb-tab-4 {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 8px 7px !important;
+  border: none !important;
+  border-right: 1px solid var(--border) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--ink-2) !important;
+}
+
+.sb-tab:last-child,
+.sb-tab-4:last-child {
+  border-right: none !important;
+}
+
+.sb-tab:hover:not(.active),
+.sb-tab-4:hover:not(.active) {
+  background: var(--surface-alt) !important;
+  color: var(--ink) !important;
+}
+
+.sb-tab.active,
+.sb-tab-4.active {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+}
+
+.sb-tab.active::after,
+.sb-tab-4.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent);
+}
+
+.sb-tab-num {
+  font-size: 9.5px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.06em;
+  color: var(--ink-3) !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sb-tab.active .sb-tab-num,
+.sb-tab-4.active .sb-tab-num {
+  color: var(--accent) !important;
+}
+
+.sb-tab-lbl,
+.sb-tab-name {
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em;
+}
+
+/* Calm Swiss sidebar section headers & cards (replacing solid Red/Blue/Yellow floods) */
+.sb-section,
+.tone-cabinet,
+.tone-cell,
+.tone-panel,
+.tone-rail {
+  background: var(--surface) !important;
+}
+
+.sb-sec-head,
+.section-head,
+.panel-block-head {
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+  border-top: none !important;
+  border-bottom: 1px solid var(--border) !important;
+  padding: 9px 12px !important;
+}
+
+.sb-sec-head h3,
+.section-head h3 {
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.04em !important;
+  text-transform: uppercase;
+  color: var(--ink-2) !important;
+}
+
+.sb-card,
+.panel-card,
+.sub-block,
+.cell-card,
+.rail-card {
+  background: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-sm);
+}
+
+.panel-card.is-selected {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.sb-resizer {
+  background: transparent;
+}
+.sb-resizer:hover,
+.sb-resizer.is-dragging {
+  background: var(--accent);
+}
+
+/* ---------- Floating Inspector Cards (Cell / Panel / Rail) ---------- */
+.floating-hud,
+.rail-insp,
+.panel-insp {
+  background: var(--surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-md) !important;
+  overflow: visible;
+}
+
+.floating-hud .float-head,
+.rail-insp .ri-head,
+.panel-insp .pi-head {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  border-bottom: 1px solid var(--border) !important;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  padding: 8px 10px !important;
+}
+
+.float-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.float-head-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-3) !important;
+  opacity: 1 !important;
+}
+
+.card-icon-btn,
+.ri-close,
+.pi-close {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--ink-2) !important;
+  border-radius: var(--radius-sm);
+}
+
+.card-icon-btn:hover,
+.ri-close:hover,
+.pi-close:hover {
+  background: var(--surface-alt) !important;
+  border-color: var(--border) !important;
+  color: var(--ink) !important;
+}
+
+.card-pin-btn.is-active {
+  background: var(--accent-soft) !important;
+  border-color: rgba(255, 79, 0, 0.35) !important;
+  color: var(--accent) !important;
+}
+
+/* Subtle Swiss neutral tonal blocks inside floating cards (same-function buttons share one shade) */
+.ri-zone + .ri-zone,
+.pi-zone + .pi-zone,
+.fhud-zone + .fhud-zone {
+  border-top: 1px solid var(--border);
+}
+
+.ri-zone-cut,
+.pi-zone-cut,
+.fhud-zone-dims {
+  background: #ffffff;
+}
+
+.ri-zone-node,
+.pi-zone-material,
+.fhud-zone-split {
+  background: #f7f7f8;
+}
+
+.ri-zone-move,
+.pi-zone-mount {
+  background: #f1f1f4;
+}
+
+.ri-zone-legs {
+  background: #f7f7f8;
+}
+
+.ri-zone-openings {
+  background: #ffffff;
+}
+
+.ri-zone-danger,
+.pi-zone-danger,
+.fhud-zone-actions {
+  background: #f7f7f8;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+.ri-cut-preview,
+.ri-node-preview {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.ri-cut-drop {
+  background: var(--accent) !important;
+}
+
+.ri-node-fill {
+  background: var(--accent) !important;
+  opacity: 0.35;
+}
+
+.ri-btn.is-active {
+  background: var(--ink) !important;
+  border-color: var(--ink) !important;
+  color: #ffffff !important;
+}
+
+.ri-btn.add,
+.pi-btn.merge {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.ri-btn.add:hover,
+.pi-btn.merge:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.pi-cut {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+}
+
+/* Segmented button groups */
+.seg-group {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg-group button {
+  border: none !important;
+  background: transparent;
+  color: var(--ink-2);
+  border-radius: 2px;
+  font-weight: 500;
+}
+
+.seg-group button:hover:not(.active) {
+  background: rgba(17, 17, 19, 0.04);
+  color: var(--ink);
+}
+
+.seg-group button.active {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.08);
+}
+
+/* ---------- Context Menus (Pure Swiss Floating Menu) ---------- */
+.ctx-menu {
+  background: var(--surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-md) !important;
+  padding: 4px !important;
+}
+
+.ctx-menu .ctx-head,
+.ctx-menu.node-mode .ctx-head,
+.ctx-menu.rail-mode .ctx-head,
+.ctx-menu.panel-mode .ctx-head {
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+  border-bottom: 1px solid var(--border) !important;
+  border-radius: 3px 3px 0 0;
+  margin: -4px -4px 4px -4px;
+  padding: 7px 10px !important;
+  font-weight: 600;
+}
+
+.ctx-menu .ctx-head .ctx-sub,
+.ctx-menu.panel-mode .ctx-head .ctx-sub {
+  color: var(--ink-3) !important;
+  opacity: 1 !important;
+}
+
+.ctx-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: none !important;
+  border-radius: var(--radius-sm) !important;
+  background: transparent;
+  color: var(--ink);
+  padding: 6px 8px !important;
+  font-weight: 500;
+}
+
+.ctx-btn > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ctx-btn:hover:not(:disabled) {
+  background: var(--surface-alt) !important;
+  color: var(--ink) !important;
+}
+
+.ctx-btn.del {
+  color: #b92b18;
+}
+
+.ctx-btn.del:hover:not(:disabled) {
+  background: #fef2f2 !important;
+  color: #b92b18 !important;
+}
+
+.ctx-sep {
+  height: 1px;
+  background: var(--border) !important;
+  margin: 4px -4px !important;
+}
+
+.ctx-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-strong) !important;
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  border-radius: var(--radius-sm);
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.ctx-back:hover {
+  background: var(--surface-alt) !important;
+}
+
+/* ---------- Custom Dropdowns (Pure Swiss Menu) ---------- */
+.sw-select-menu {
+  background: var(--surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-md) !important;
+  padding: 4px !important;
+}
+
+.sw-select-opt {
+  border-radius: var(--radius-sm) !important;
+  color: var(--ink);
+  font-weight: 400;
+}
+
+.sw-select-opt.is-hover,
+.sw-select-opt:hover:not(.is-disabled) {
+  background: var(--surface-alt) !important;
+  color: var(--ink) !important;
+}
+
+.sw-select-opt.is-selected {
+  font-weight: 600;
+}
+
+.sw-select-opt.is-selected .sw-select-check {
+  color: var(--accent) !important;
+}
+
+/* Floating 3D Joint Hover Popover */
+.sw-joint-hover-pop {
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-md) !important;
+}
+
+.sw-jhp-head {
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+  border-bottom: 1px solid var(--border) !important;
+}
+
+.sw-jhp-badge {
+  background: var(--accent) !important;
+  color: #ffffff !important;
+  border-radius: 2px;
+}
+
+/* ---------- Modals (BOM, Joint Selection, Advanced Settings) ---------- */
+.bom-modal,
+.jdb-win,
+.adv-modal {
+  background: var(--surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-lg) !important;
+}
+
+.bom-head,
+.jdb-head,
+.adv-head {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  border-bottom: 1px solid var(--border) !important;
+}
+
+.bom-tab.active {
+  color: var(--ink) !important;
+  border-bottom: 2px solid var(--accent) !important;
+}
+
+/* Drag Delta HUD */
+.drag-delta-hud {
+  background: var(--surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-md) !important;
+}
+
+.drag-delta-hud .ddh-apply {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: #ffffff !important;
+}
+
+/* Subtle resize grip */
+.float-resize-se {
+  opacity: 0.28;
+}
+.float-resize-se:hover {
+  opacity: 0.7;
 }
 
 .adv-jbadge.acc {

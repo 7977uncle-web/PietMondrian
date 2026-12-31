@@ -1,5 +1,6 @@
 // src/ui/railInspector.js
 import { attachFloatingResizer } from './floatingResize.js';
+import { domainDot } from './icons.js';
 
 const PIN_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.5 2.5H10.5L10 6.5L12 8.5V10H8.75V14H7.25V10H4V8.5L6 6.5L5.5 2.5Z" fill="currentColor"/></svg>`;
 
@@ -553,8 +554,8 @@ export function mountRailInspector(
     el.innerHTML = `
       <div class="ri-head" title="Drag to move · Double-click to shrink/expand">
         <div class="float-head-title">
+          ${domainDot('rail')}
           <span class="ri-head-title">${edges.length > 1 ? `Full Rail (${edges.length})` : `Rail ${first.id}`} · ${axUp}</span>
-          <span class="float-head-sub">${totalLen} mm</span>
         </div>
         <div class="float-head-ctrls">
           <button type="button" class="card-icon-btn card-pin-btn" data-ri-pin title="${isPinned ? 'Pinned — click to let go' : 'Pin to stay on screen'}">${PIN_SVG}</button>
@@ -563,11 +564,14 @@ export function mountRailInspector(
         </div>
       </div>
       <div class="ri-body">
-        <div class="ri-zone ri-zone-cut">
-          <div class="ri-row">
-            <span>Length: <strong>${totalLen} mm</strong>${spanNote}</span>
-            ${edges.length === 1 ? `<button type="button" class="ri-btn primary" style="flex:0 0 auto" data-full-line="1">Full Line</button>` : `<span style="color:var(--green-ink); font-weight:700;">Full line</span>`}
+        <div class="sw-dim-hero">
+          <div>
+            <span class="sw-dim-hero-val">${totalLen}</span><span class="sw-dim-hero-unit">mm</span>
+            ${edges.length === 1 && Math.abs(fullSpan - first.cutLength) > 0.5 ? `<span class="sw-dim-hero-meta" style="margin-left:6px;">span ${fullSpan}</span>` : ''}
           </div>
+          ${edges.length === 1 ? `<button type="button" class="ri-btn primary" style="flex:0 0 auto; padding:4px 9px;" data-full-line="1">Full Line</button>` : `<span class="sw-dim-hero-meta" style="color:var(--green-ink); font-weight:600;">Full line</span>`}
+        </div>
+        <div class="ri-zone ri-zone-cut">
           ${edges.length === 1 ? `
             <div class="ri-row">
               <span>Cut to (mm)</span>

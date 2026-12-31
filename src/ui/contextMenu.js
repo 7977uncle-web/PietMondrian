@@ -1,6 +1,7 @@
 // src/ui/contextMenu.js
 import { PANEL_MATERIALS } from '../core/panels.js';
 import { DEFAULT_ENABLED_JOINTS, normalizeEnabledJointTypes } from '../core/jointRegistry.js';
+import { ICONS, domainDot } from './icons.js';
 
 function arePairsConnected(pairs) {
   if (!pairs || pairs.length === 0) return true;
@@ -192,8 +193,8 @@ export function mountContextMenu({
   function renderRestoreList(title) {
     return `
       <div class="ctx-head" title="Drag to move">
-        <button type="button" class="ctx-back" data-step="root">← Back</button>
-        <span><span class="ctx-grip">⋮⋮</span>${title}</span>
+        <button type="button" class="ctx-back" data-step="root">${ICONS.back} Back</button>
+        <span><span class="ctx-grip">${ICONS.grip}</span>${title}</span>
       </div>
       ${ctx.restorableRails
         .map(
@@ -225,7 +226,7 @@ export function mountContextMenu({
       const flushMethod = ctx.flushMethod || 'insertion_holed';
       el.innerHTML = `
         <div class="ctx-head" title="Drag to move">
-          <span><span class="ctx-grip">⋮⋮</span>Panel ${p.label || p.id}</span>
+          <span>${domainDot('panel')}Panel ${p.label || p.id}</span>
           <span class="ctx-sub">${cut.cutU}×${cut.cutV}×${cut.thickness}</span>
         </div>
         <div class="ctx-row">
@@ -265,7 +266,7 @@ export function mountContextMenu({
             .map(
               (m) => `
               <button type="button" class="ctx-btn add" data-ctx-panel-merge="${m.panelId}">
-                <span>⊕ Merge Overlay w/ Panel ${m.label}</span>
+                <span>${ICONS.merge} Merge Overlay w/ Panel ${m.label}</span>
                 <span class="ctx-sub">combine</span>
               </button>`
             )
@@ -274,11 +275,11 @@ export function mountContextMenu({
         }
         <div class="ctx-sep"></div>
         <button type="button" class="ctx-btn del" data-ctx-panel-del="1">
-          <span>− Hide / Delete Sheet</span>
+          <span>${ICONS.trash} Hide / Delete Sheet</span>
           <span class="ctx-sub">remove</span>
         </button>
         <button type="button" class="ctx-btn" data-ctx-undo="1" ${ctx.historyCount > 0 ? '' : 'disabled'}>
-          <span>↶ Undo</span>
+          <span>${ICONS.undo} Undo</span>
           <span class="ctx-sub">${ctx.historyCount} left</span>
         </button>
       `;
@@ -376,21 +377,21 @@ export function mountContextMenu({
     if (ctx.step === 'root') {
       el.innerHTML = `
         <div class="ctx-head" title="Drag to move">
-          <span><span class="ctx-grip">⋮⋮</span>${title}</span>
+          <span>${domainDot('rail')}${title}</span>
           <span class="ctx-sub">${sub}</span>
         </div>
         <button type="button" class="ctx-btn add" data-step="opening-add" ${addableOpenings.length ? '' : 'disabled'}>
-          <span>+ Add Sheet</span>
-          <span class="ctx-sub">${addableOpenings.length} open ▸</span>
+          <span>${ICONS.plus} Add Sheet</span>
+          <span class="ctx-sub">${addableOpenings.length} open</span>
         </button>
         <button type="button" class="ctx-btn del" data-step="opening-del" ${deletableOpenings.length ? '' : 'disabled'}>
-          <span>− Delete Sheet</span>
-          <span class="ctx-sub">${deletableOpenings.length} active ▸</span>
+          <span>${ICONS.minus} Delete Sheet</span>
+          <span class="ctx-sub">${deletableOpenings.length} active</span>
         </button>
         <div class="ctx-sep"></div>
         ${!multi ? `
           <button type="button" class="ctx-btn" data-rail-full-line="1">
-            <span>↔ Select Full Line</span>
+            <span>${ICONS.fullLine} Select Full Line</span>
             <span class="ctx-sub">collinear run</span>
           </button>
         ` : ''}
@@ -398,7 +399,7 @@ export function mountContextMenu({
           ctx.capStatus?.canCap
             ? `
           <button type="button" class="ctx-btn" data-rail-cap="cap" ${ctx.capStatus.allCapping ? 'disabled' : ''}>
-            <span>${ctx.capStatus.allCapping ? '✓' : '⇪'} ${multi ? 'These Rails Cap Others' : 'This Rail Caps Others'}</span>
+            <span>${ctx.capStatus.allCapping ? ICONS.check : ICONS.cap} ${multi ? 'These Rails Cap Others' : 'This Rail Caps Others'}</span>
             <span class="ctx-sub">${
               ctx.capStatus.allCapping
                 ? `all ${ctx.capStatus.totalJointNodes} joints`
@@ -409,7 +410,7 @@ export function mountContextMenu({
             ctx.capStatus.overrideCount > 0
               ? `
           <button type="button" class="ctx-btn" data-rail-cap="reset">
-            <span>↺ Reset Cap Priority</span>
+            <span>${ICONS.reset} Reset Cap Priority</span>
             <span class="ctx-sub">use global XYZ</span>
           </button>`
               : ''
@@ -418,22 +419,22 @@ export function mountContextMenu({
         }
         ${!multi ? `
           <button type="button" class="ctx-btn" data-step="rail-cut">
-            <span>✂ Cut / Trim Rail</span>
-            <span class="ctx-sub">${ctx.lengthMm} mm ▸</span>
+            <span>${ICONS.cut} Cut / Trim Rail</span>
+            <span class="ctx-sub">${ctx.lengthMm} mm</span>
           </button>
         ` : ''}
         <div class="ctx-sep"></div>
         <button type="button" class="ctx-btn" data-ctx-copy="rails">
-          <span>⎘ Copy ${multi ? `${ctx.edgeIds.length} Rails` : 'Rail'}</span>
+          <span>${ICONS.copy} Copy ${multi ? `${ctx.edgeIds.length} Rails` : 'Rail'}</span>
           <span class="ctx-sub">Ctrl+C</span>
         </button>
         <button type="button" class="ctx-btn" data-ctx-paste="1" ${ctx.canPaste ? '' : 'disabled'}>
-          <span>📋 Paste</span>
+          <span>${ICONS.paste} Paste</span>
           <span class="ctx-sub">${ctx.pasteLabel || 'empty'}</span>
         </button>
         <div class="ctx-sep"></div>
         <button type="button" class="ctx-btn del" data-rail-delete="1">
-          <span>− Delete ${multi ? `${ctx.edgeIds.length} Rails` : 'Rail'}</span>
+          <span>${ICONS.trash} Delete ${multi ? `${ctx.edgeIds.length} Rails` : 'Rail'}</span>
           <span class="ctx-sub">remove</span>
         </button>
       `;
@@ -461,20 +462,20 @@ export function mountContextMenu({
   } else if (ctx.mode === 'canvas') {
     el.innerHTML = `
       <div class="ctx-head" title="Drag to move">
-        <span><span class="ctx-grip">⋮⋮</span>3D Studio</span>
+        <span>${domainDot('accent')}3D Studio</span>
         <span class="ctx-sub">actions</span>
       </div>
       <button type="button" class="ctx-btn" data-ctx-paste="1" ${ctx.canPaste ? '' : 'disabled'}>
-        <span>📋 Paste</span>
+        <span>${ICONS.paste} Paste</span>
         <span class="ctx-sub">${ctx.pasteLabel || 'empty'}</span>
       </button>
       <button type="button" class="ctx-btn" data-ctx-undo="1" ${ctx.historyCount > 0 ? '' : 'disabled'}>
-        <span>↶ Undo</span>
+        <span>${ICONS.undo} Undo</span>
         <span class="ctx-sub">${ctx.historyCount} left</span>
       </button>
       <div class="ctx-sep"></div>
       <button type="button" class="ctx-btn" data-ctx-clear="1">
-        <span>⌧ Unselect All</span>
+        <span>${ICONS.close} Unselect All</span>
         <span class="ctx-sub">Dbl-click</span>
       </button>
     `;
@@ -503,7 +504,7 @@ export function mountContextMenu({
       if (ctx.step === 'root') {
         el.innerHTML = `
           <div class="ctx-head" title="Drag to move">
-            <span><span class="ctx-grip">⋮⋮</span>Node ${node.id} · ${joinShape}</span>
+            <span>${domainDot('node')}Node ${node.id} · ${joinShape}</span>
             <span class="ctx-sub">${Math.round(node.x)}, ${Math.round(node.y)}, ${Math.round(node.z)}</span>
           </div>
           ${warnHtml}
@@ -519,36 +520,36 @@ export function mountContextMenu({
               <select id="ctx-joint-all">${groupOptions(groupType, anyOuterAllowed, groupOptCtx)}</select>
             </div>
             <button type="button" class="ctx-btn" data-step="node-pairs">
-              <span>⚙ Individual Connections</span>
-              <span class="ctx-sub">${activeCount}/${pairs.length} active ▸</span>
+              <span>${ICONS.joints} Individual Connections</span>
+              <span class="ctx-sub">${activeCount}/${pairs.length} active</span>
             </button>
             <div class="ctx-sep"></div>
           ` : ''}
           <button type="button" class="ctx-btn add" data-step="opening-add" ${addableOpenings.length ? '' : 'disabled'}>
-            <span>+ Add Sheet</span>
-            <span class="ctx-sub">${addableOpenings.length} open ▸</span>
+            <span>${ICONS.plus} Add Sheet</span>
+            <span class="ctx-sub">${addableOpenings.length} open</span>
           </button>
           <button type="button" class="ctx-btn del" data-step="opening-del" ${deletableOpenings.length ? '' : 'disabled'}>
-            <span>− Delete Sheet</span>
-            <span class="ctx-sub">${deletableOpenings.length} active ▸</span>
+            <span>${ICONS.minus} Delete Sheet</span>
+            <span class="ctx-sub">${deletableOpenings.length} active</span>
           </button>
           <div class="ctx-sep"></div>
           <button type="button" class="ctx-btn add" data-start-add-rail="1">
-            <span>+ Add Aluminum Rail</span>
+            <span>${ICONS.plus} Add Aluminum Rail</span>
             <span class="ctx-sub">X / Y / Z</span>
           </button>
           <button type="button" class="ctx-btn add" data-start-add-cell="1">
-            <span>+ Add Cell (X-Y → Z)</span>
+            <span>${ICONS.plus} Add Cell (X-Y → Z)</span>
             <span class="ctx-sub">2 clicks</span>
           </button>
           <button type="button" class="ctx-btn del" data-step="del-rail" ${edges.length ? '' : 'disabled'}>
-            <span>− Delete Rail</span>
-            <span class="ctx-sub">${edges.length} rails ▸</span>
+            <span>${ICONS.trash} Delete Rail</span>
+            <span class="ctx-sub">${edges.length} rails</span>
           </button>
           ${restorableCount > 0 ? `
             <button type="button" class="ctx-btn add" data-step="restore-rail">
-              <span>+ Add Rail Back</span>
-              <span class="ctx-sub">${restorableCount} removed ▸</span>
+              <span>${ICONS.reset} Add Rail Back</span>
+              <span class="ctx-sub">${restorableCount} removed</span>
             </button>` : ''}
         `;
       } else if (ctx.step === 'node-pairs') {
@@ -601,46 +602,46 @@ export function mountContextMenu({
       if (ctx.step === 'root') {
         el.innerHTML = `
           <div class="ctx-head" title="Drag to move">
-            <span><span class="ctx-grip">⋮⋮</span>Cell ${ctx.cellLabel}</span>
+            <span>${domainDot('cell')}Cell ${ctx.cellLabel}</span>
             <span class="ctx-sub">volume</span>
           </div>
           <button type="button" class="ctx-btn add" data-step="opening-add" ${addableOpenings.length ? '' : 'disabled'}>
-            <span>+ Add Sheet</span>
-            <span class="ctx-sub">${addableOpenings.length} open ▸</span>
+            <span>${ICONS.plus} Add Sheet</span>
+            <span class="ctx-sub">${addableOpenings.length} open</span>
           </button>
           <button type="button" class="ctx-btn del" data-step="opening-del" ${deletableOpenings.length ? '' : 'disabled'}>
-            <span>− Delete Sheet</span>
-            <span class="ctx-sub">${deletableOpenings.length} active ▸</span>
+            <span>${ICONS.minus} Delete Sheet</span>
+            <span class="ctx-sub">${deletableOpenings.length} active</span>
           </button>
           <div class="ctx-sep"></div>
           <button type="button" class="ctx-btn" data-step="split-cell">
-            <span>✂ Split Cell</span>
-            <span class="ctx-sub">X / Y / Z ▸</span>
+            <span>${ICONS.split} Split Cell</span>
+            <span class="ctx-sub">X / Y / Z</span>
           </button>
           <button type="button" class="ctx-btn" data-step="merge-cell" ${mergeNeighbors.length ? '' : 'disabled'}>
-            <span>⊕ Merge Cell</span>
-            <span class="ctx-sub">${mergeNeighbors.length ? `${mergeNeighbors.length} match ▸` : 'no full neighbor'}</span>
+            <span>${ICONS.merge} Merge Cell</span>
+            <span class="ctx-sub">${mergeNeighbors.length ? `${mergeNeighbors.length} match` : 'no full neighbor'}</span>
           </button>
           <button type="button" class="ctx-btn" data-step="face-joints">
-            <span>⚙ Face Connections</span>
-            <span class="ctx-sub">${faceJoints.length} faces ▸</span>
+            <span>${ICONS.joints} Face Connections</span>
+            <span class="ctx-sub">${faceJoints.length} faces</span>
           </button>
           ${restorableCount > 0 ? `
             <button type="button" class="ctx-btn add" data-step="restore-rail">
-              <span>+ Add Rail Back</span>
-              <span class="ctx-sub">${restorableCount} removed ▸</span>
+              <span>${ICONS.reset} Add Rail Back</span>
+              <span class="ctx-sub">${restorableCount} removed</span>
             </button>` : ''}
             <div class="ctx-sep"></div>
         <button type="button" class="ctx-btn" data-ctx-copy="object">
-          <span>⎘ Copy Frame</span>
+          <span>${ICONS.copy} Copy Frame</span>
           <span class="ctx-sub">Ctrl+C</span>
         </button>
         <button type="button" class="ctx-btn" data-ctx-paste="1" ${ctx.canPaste ? '' : 'disabled'}>
-          <span>📋 Paste</span>
+          <span>${ICONS.paste} Paste</span>
           <span class="ctx-sub">${ctx.pasteLabel || 'empty'}</span>
         </button>
         <button type="button" class="ctx-btn" data-ctx-undo="1" ${ctx.historyCount > 0 ? '' : 'disabled'}>
-          <span>↶ Undo</span>
+          <span>${ICONS.undo} Undo</span>
           <span class="ctx-sub">${ctx.historyCount} left</span>
         </button>
         `;

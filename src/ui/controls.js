@@ -1,5 +1,6 @@
 // src/ui/controls.js
 import { attachFloatingResizer } from './floatingResize.js';
+import { domainDot } from './icons.js';
 import {
   PANEL_MATERIALS,
   ACRYLIC_COLOR_PRESETS,
@@ -231,8 +232,8 @@ export function mountFloatingHud(container, callbacks) {
     <div id="hud-cell-view">
       <div class="float-head" title="Drag to move · Double-click to shrink/expand">
         <div class="float-head-title">
+          ${domainDot('cell')}
           <strong id="hud-cell-title">Cell A</strong>
-          <span id="hud-cell-outer" class="float-head-sub"></span>
         </div>
         <div class="float-head-ctrls">
           <button type="button" class="card-icon-btn card-pin-btn" data-hud-pin title="Pin to stay on screen">${PIN_SVG}</button>
@@ -242,6 +243,12 @@ export function mountFloatingHud(container, callbacks) {
       </div>
 
       <div class="float-body">
+        <div class="sw-dim-hero">
+          <div>
+            <span id="hud-cell-outer" class="sw-dim-hero-val">—</span><span class="sw-dim-hero-unit">mm</span>
+          </div>
+          <span class="sw-dim-hero-meta">W × D × H</span>
+        </div>
         <div class="fhud-zone fhud-zone-dims">
           <div class="float-dims">
             <label>W (mm)
@@ -569,19 +576,19 @@ export function mountSidebar(container, callbacks) {
       <!-- 4 Dedicated Top-Level Tabs (1 Section = 1 Tab) -->
       <div class="sidebar-tabs-4" role="tablist">
         <button type="button" class="sb-tab-4 tone-cabinet active" data-sb-tab="cabinet" role="tab">
-          <span class="sb-tab-num">01</span>
+          <span class="sb-tab-num">${domainDot('cabinet')}01</span>
           <span class="sb-tab-name">Cabinet</span>
         </button>
         <button type="button" class="sb-tab-4 tone-cell" data-sb-tab="cell" role="tab">
-          <span class="sb-tab-num">02</span>
+          <span class="sb-tab-num">${domainDot('cell')}02</span>
           <span class="sb-tab-name">Cell <span id="sb-tab-cell-cnt" class="sb-tab-cnt"></span></span>
         </button>
         <button type="button" class="sb-tab-4 tone-panel" data-sb-tab="panels" role="tab">
-          <span class="sb-tab-num">03</span>
+          <span class="sb-tab-num">${domainDot('panel')}03</span>
           <span class="sb-tab-name">Panels <span id="sb-tab-panel-cnt" class="sb-tab-cnt"></span></span>
         </button>
         <button type="button" class="sb-tab-4 tone-rail" data-sb-tab="rails" role="tab">
-          <span class="sb-tab-num">04</span>
+          <span class="sb-tab-num">${domainDot('rail')}04</span>
           <span class="sb-tab-name">Rails <span id="sb-tab-rail-cnt" class="sb-tab-cnt"></span></span>
         </button>
       </div>

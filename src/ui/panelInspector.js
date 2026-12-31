@@ -1,5 +1,6 @@
 // src/ui/panelInspector.js
 import { attachFloatingResizer } from './floatingResize.js';
+import { domainDot } from './icons.js';
 import {
   PANEL_MATERIALS,
   ACRYLIC_COLOR_PRESETS,
@@ -370,8 +371,8 @@ export function mountPanelInspector(
     el.innerHTML = `
       <div class="pi-head" title="Drag to move · Double-click to shrink/expand">
         <div class="float-head-title">
+          ${domainDot('panel')}
           <span class="pi-head-title">Panel ${panel.label || panel.id}</span>
-          <span class="float-head-sub">${cut.cutU}×${cut.cutV}</span>
         </div>
         <div class="float-head-ctrls">
           <button type="button" class="card-icon-btn card-pin-btn" data-pi-pin title="${isPinned ? 'Pinned — click to let go' : 'Pin to stay on screen'}">${PIN_SVG}</button>
@@ -380,14 +381,19 @@ export function mountPanelInspector(
         </div>
       </div>
       <div class="pi-body">
-        <div class="pi-zone pi-zone-cut">
-          <div class="pi-cut">
-            Cut: ${cut.cutU} × ${cut.cutV} × ${cut.thickness} mm
-            ${panel.mount === 'overlay' ? `<br/>Mounting rails: ${cut.claimedRails}/4` : ''}
+        <div class="sw-dim-hero">
+          <div>
+            <span class="sw-dim-hero-val">${cut.cutU} × ${cut.cutV}</span><span class="sw-dim-hero-unit">mm</span>
           </div>
-          ${clashes.length > 0 ? `<div class="pi-warn">${clashes.length} brace clash(es) — use Auto-Fix or switch corners to Insertion.</div>` : ''}
-          ${flushIssues.map((iss) => `<div class="pi-warn">${iss.detail}</div>`).join('')}
+          <div class="sw-dim-hero-meta">
+            ${cut.thickness} mm${panel.mount === 'overlay' ? ` · ${cut.claimedRails}/4 rails` : ''}
+          </div>
         </div>
+        ${clashes.length > 0 || flushIssues.length > 0 ? `
+          <div class="pi-zone pi-zone-cut">
+            ${clashes.length > 0 ? `<div class="pi-warn">${clashes.length} brace clash(es) — use Auto-Fix or switch corners to Insertion.</div>` : ''}
+            ${flushIssues.map((iss) => `<div class="pi-warn">${iss.detail}</div>`).join('')}
+          </div>` : ''}
         <div class="pi-zone pi-zone-material">
           <div class="pi-row">
             <span>Material</span>
